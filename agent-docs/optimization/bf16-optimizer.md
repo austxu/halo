@@ -41,6 +41,14 @@ The kernel is capped at a lone launch's 32 registers, so an SM holds as many of 
 
 The compiled FMA association of an element depends on its register, so a launch hinted with any other alignment can change the element's last bit. Most LLM parameters and FSDP2 shards are aligned throughout, and an FSDP2 grad view shifted off the boundary keeps its parameter and moments vectorized. The step refuses a local shard that is not contiguous or not element-aligned, which the kernel's flat indexing would misread.
 
+## Moment placement
+
+For each parameter on CUDA the optimizer takes the two moments' memory when it is built, and the first step adopts it. `optimizer.state` stays empty until that step, so a restore and a warm restart see a fresh optimizer as they did, and `load_state_dict` drops the reservation. A parameter still on the CPU gets its moments in its first step.
+
+Moments first allocated in a step land in the free blocks between that step's gradients and activations. Once the gradients are freed, the moments pin their memory in pieces the allocator cannot return to the device.
+
+The reference row `muse-glimmer-30b-sft-lora-1gpu` shows it at 3 × 2,048 tokens on one H100, a batch that fills the card to within 2 MiB (Halo 1.3.0, `expandable_segments`). Built in the first step, the moments left 387 MiB of the small pool free in pieces of 1 to 4 MiB, and the 312 moments of 2.4 MiB lay scattered among the activations. Reserved, they sit beside the weights and the small pool's free space lies in two blocks of 50 MiB and more. With the norm kernels and the fused LoRA update on, the first layout ran out of memory there holding 514 MiB it could not return, and the second fits.
+
 ## Clipping and skipping inside the step
 
 `defer_grad_scale(coef)` hands the step a device scalar that the kernel multiplies into each gradient as it reads it. The EP clip uses it in place of a `_foreach_mul_` over every gradient, whose fp32-scalar-on-bf16 form runs one unvectorized kernel per parameter. It does so whenever the optimizer exposes the hook and the optimizer's parameters with gradients are exactly the clipped ones. The gradients stay unscaled until the step, and `zero_grad` drops a scale no step consumed. So a `TrainerCallback.on_pre_optimizer_step`, which Hugging Face documents as running after clipping, sees the unclipped gradients. The reported `grad_norm` is the pre-clip norm either way.
@@ -144,6 +152,12 @@ python tests/cpu/optimizers/test_adamw_bf16_fused_launch.py
 
 # The device skip flag on every path of AdamWBF16 and Muon, interpreted for the Triton ones (CPU)
 python tests/cpu/optimizers/test_device_step_skip.py
+
+# Reserved moments: which parameters, the adoption in the first step, a loaded state (CPU)
+python tests/cpu/optimizers/test_adamw_bf16_reserved_moments.py
+
+# Reserved moments on CUDA: a step's gradients go back to the device, same bits as moments built in the step (single GPU)
+torchrun --nproc_per_node=1 tests/gpu/optimizers/test_adamw_bf16_moment_placement.py
 
 # EP end-to-end + SR correctness under EP=8 (8 GPUs)
 torchrun --nproc_per_node=8 \

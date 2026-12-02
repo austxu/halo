@@ -1,0 +1,54 @@
+muse-glimmer-30b-sft-lora-1gpu: base 6fe2d75d1a09, head f6c928b6cc58
+point                    base tokens/s/GPU   head tokens/s/GPU  speedup  base GiB  head GiB  checks
+seq 1k, batch 1                    1,552.2             1,926.9    1.241      61.1      61.1  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 1k, batch 6                    2,105.7             2,716.9    1.290      78.0      78.0  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 2k, batch 1                    1,988.2             2,747.7    1.382      64.4      64.4  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 2k, batch 3                    2,027.1             2,589.1    1.277      78.0      78.0  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 4k, batch 1                    2,221.4             2,917.4    1.313      71.2      71.2  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 8k, batch 1                          -                   -        -         -         -  does not fit on base and head
+seq 16k, batch 1                         -                   -        -         -         -  does not fit on base and head
+seq 32k, batch 1                         -                   -        -         -         -  does not fit on base and head
+gain (geometric mean over 5 of 8 points): 1.300 (+30.0%, 5 points outside noise)
+
+result:
+  metric: tokens per second per GPU, geometric mean over the reference row's points
+  unit: tokens/s/GPU
+  repeats: 3
+  seed: 42
+  baseline: 1964.5
+  value: 2553.9
+  conditions: 'reference row muse-glimmer-30b-sft-lora-1gpu (scripts/benchmarks/reference/rows.yaml), 25 steps, one discarded
+    warm-up launch per side, 3 interleaved repeats per side, base 6fe2d75d1a099a2a4648d18ea526f0fc8f463ff2, gain 1.3000 (+30.00%):
+    the geometric mean of the speedups of the 5 points both sides fit, a point within noise counted as 1.0 (none). Not measured:
+    seq 8k, batch 1 does not fit on the base and head; seq 8k, largest batch that fits (1) does not fit on the base and head;
+    seq 16k, batch 1 does not fit on the base and head; seq 16k, largest batch that fits (1) does not fit on the base and
+    head; seq 32k, batch 1 does not fit on the base and head; seq 32k, largest batch that fits (1) does not fit on the base
+    and head. Checks passed on every repeat: finite_loss, batch_digests, order, data, step1_loss, loss_band, loss_mean. Peak
+    allocated GiB, base/head: seq 1k, batch 1 61.1/61.1; seq 1k, largest batch that fits (6) 78.0/78.0; seq 2k, batch 1 64.4/64.4;
+    seq 2k, largest batch that fits (3) 78.0/78.0; seq 4k, batch 1 71.2/71.2; seq 4k, largest batch that fits (1) 71.2/71.2;
+    seq 8k, batch 1 -/-; seq 8k, largest batch that fits (1) -/-; seq 16k, batch 1 -/-; seq 16k, largest batch that fits (1)
+    -/-; seq 32k, batch 1 -/-; seq 32k, largest batch that fits (1) -/-. Median seconds from launch to the end of step 1,
+    base/head: seq 1k, batch 1 52.9/53.3; seq 1k, largest batch that fits (6) 54.0/53.8; seq 2k, batch 1 53.2/53.0; seq 2k,
+    largest batch that fits (3) 54.3/54.9; seq 4k, batch 1 54.2/54.3; seq 4k, largest batch that fits (1) 54.2/54.3; seq 8k,
+    batch 1 -/-; seq 8k, largest batch that fits (1) -/-; seq 16k, batch 1 -/-; seq 16k, largest batch that fits (1) -/-;
+    seq 32k, batch 1 -/-; seq 32k, largest batch that fits (1) -/-.'
+  points:
+  - label: seq 1k, batch 1
+    baseline: 1552.2
+    value: 1926.9
+  - label: seq 1k, largest batch that fits (6)
+    baseline: 2105.7
+    value: 2716.9
+  - label: seq 2k, batch 1
+    baseline: 1988.2
+    value: 2747.7
+  - label: seq 2k, largest batch that fits (3)
+    baseline: 2027.1
+    value: 2589.1
+  - label: seq 4k, batch 1
+    baseline: 2221.4
+    value: 2917.4
+  - label: seq 4k, largest batch that fits (1)
+    baseline: 2221.4
+    value: 2917.4
+

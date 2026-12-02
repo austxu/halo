@@ -32,6 +32,8 @@ STOCK_ERROR_RATIO = 1.5
 UPSTREAM_ERROR_CEILINGS = {torch.float32: 1e-6, torch.bfloat16: 1e-2}
 # What a wrongly computed norm must miss the same bound by.
 CONTROL_MARGIN = 10.0
+# Heads of the query norm the negative control normalizes as one row.
+CONTROL_HEADS = 4
 # Sandwich widths: the release's, one off the 512 tile and one past it.
 WIDTHS = (6656, 300, 1100)
 # Heads and head width of a query or key norm: the release's two, the tiny model's, and counts off a power of two.
@@ -154,18 +156,19 @@ def _weightless_norm(rows, weight, eps, groups):
     return grouped_rms_norm(rows, weight * 0, eps, groups)
 
 
-def _whole_row_norm(rows, weight, eps, groups):
-    return grouped_rms_norm(rows, weight, eps, 1)
+def _whole_token_norm(rows, weight, eps, groups):
+    heads = CONTROL_HEADS
+    return grouped_rms_norm(rows.view(-1, heads * rows.shape[-1]), weight.repeat(heads), eps, 1).view_as(rows)
 
 
 def test_negative_controls_fail_the_comparison():
-    """A norm that drops its weight, and one over the whole row where each head is a group, miss the bound."""
+    """A norm that drops its weight, and one over a token's whole row where each head is a row, miss the bound."""
     dtype = torch.bfloat16
     module, x = _sandwich(300, dtype), _stream((2, 19), 300, dtype)
     qk = modeling_muse_glimmer.MuseGlimmerRMSNorm(eps=1e-6, with_scale=False)
     cases = (
         (module, x, lambda t: t, _weightless_norm),
-        (qk, _stream((2, 19), 4 * 32, dtype), _heads_view(4, 32), _whole_row_norm),
+        (qk, _stream((2, 19), CONTROL_HEADS * 32, dtype), _heads_view(CONTROL_HEADS, 32), _whole_token_norm),
     )
     for norm, stream, view, wrong in cases:
         reference = _fp64_reference(norm, stream, view)
@@ -252,8 +255,7 @@ def test_no_compile_after_the_warm_up_for_any_row_or_head_count():
         assert warm > 0, f"{dtype}: the warm-up compiled nothing"
         for rows in ((1, 1), (2, 19), (2, 32)):
             _loss_and_grads(model, _batch(model, rows), "1")
-        # A tensor-parallel rank holds a share of a projection's heads: one, a multiple of 16 or neither, each of which
-        # Triton compiles apart.
+        # A tensor-parallel rank holds a share of a projection's heads; a head is a row, so no count compiles a binary.
         attention = next(m for m in model.modules() if isinstance(m, modeling_muse_glimmer.MuseGlimmerTextAttention))
         with mock.patch.object(family, "grouped_rms_norm", wraps=grouped_rms_norm) as kernel:
             for heads in (1, 3, 16, 48):

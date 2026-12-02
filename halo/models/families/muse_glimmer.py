@@ -21,11 +21,7 @@ from halo.runtime.ranks import is_global_main_process
 
 logger = logging.getLogger(__name__)
 
-# The dtypes the warm-up compiles the kernels for.
 _KERNEL_DTYPES = (torch.bfloat16, torch.float32)
-# Triton compiles one binary per class of an integer argument: 1, a multiple of 16, any other value. A query or key
-# norm sees all of a projection's heads or, under tensor parallelism, a rank's share of them, so each class is warmed.
-_WARMED_HEAD_COUNTS = (1, 2, 16)
 _FORWARD_ATTR = "_halo_norm_kernel"
 # The reason of a call off CUDA or with no element: expected, so never logged.
 _EXPECTED_FALLBACK = "off CUDA or empty input"
@@ -102,10 +98,10 @@ def _build_qk_forward(original):
         if not is_qk_norm_fusable(self, hidden_states):
             return original(self, hidden_states)
         rows = hidden_states.transpose(1, 2)
-        heads, head_dim = rows.shape[-2:]
-        # A zero weight is the kernels' unit scale: each head is one group of a row.
-        unit = rows.new_zeros(heads * head_dim)
-        normed = grouped_rms_norm(rows.reshape(-1, heads * head_dim), unit, self.eps, heads)
+        head_dim = rows.shape[-1]
+        # Each head is one row, so the head count is no argument a binary is compiled for; a zero weight is the
+        # kernels' unit scale.
+        normed = grouped_rms_norm(rows.reshape(-1, head_dim), rows.new_zeros(head_dim), self.eps, 1)
         return normed.view(rows.shape).transpose(1, 2)
 
     setattr(forward, _FORWARD_ATTR, True)
@@ -113,19 +109,18 @@ def _build_qk_forward(original):
 
 
 def norm_kernel_layouts(model: nn.Module) -> set[tuple]:
-    """``(device, activation dtype, weight dtype, features, groups, eps)`` of each kernel variant the norms of ``model``
-    run: one per sandwich norm in its weight's dtype, and per class of head count of a query and key norm in every
-    kernel dtype, as that norm holds no weight to tell the dtype it will meet."""
+    """``(device, dtype, features, eps)`` of each kernel variant the norms of ``model`` run: one per sandwich norm in its
+    weight's dtype, and one per query and key norm in the dtype its projection hands it, which is the projection's own
+    or, for an fp32 projection under autocast, bf16."""
     layouts = set()
     for module in model.modules():
         if isinstance(module, modeling_muse_glimmer.MuseGlimmerTextCenteredRMSNorm):
             weight = module.weight
-            layouts.add((weight.device, weight.dtype, weight.dtype, weight.numel(), 1, module.eps))
+            layouts.add((weight.device, weight.dtype, weight.numel(), module.eps))
         elif isinstance(module, modeling_muse_glimmer.MuseGlimmerTextAttention):
-            device = module.o_proj.weight.device
-            for heads in _WARMED_HEAD_COUNTS:
-                for dtype in _KERNEL_DTYPES:
-                    layouts.add((device, dtype, dtype, heads * module.head_dim, heads, module.qk_norm.eps))
+            weight = module.o_proj.weight
+            for dtype in {weight.dtype, torch.bfloat16}:
+                layouts.add((weight.device, dtype, module.head_dim, module.qk_norm.eps))
     return layouts
 
 
@@ -134,12 +129,11 @@ def warm_norm_kernels(model: nn.Module) -> None:
     no collective; a no-op with the knob off."""
     if not uses_norm_kernels() or not torch.cuda.is_available():
         return
-    for device, dtype, weight_dtype, features, groups, eps in sorted(norm_kernel_layouts(model), key=str):
-        if device.type != "cuda" or weight_dtype not in _KERNEL_DTYPES:
+    for device, dtype, features, eps in sorted(norm_kernel_layouts(model), key=str):
+        if device.type != "cuda" or dtype not in _KERNEL_DTYPES:
             continue
         x = torch.zeros(1, features, device=device, dtype=dtype, requires_grad=True)
-        weight = torch.zeros(features, device=device, dtype=weight_dtype)
-        grouped_rms_norm(x, weight, eps, groups).sum().backward()
+        grouped_rms_norm(x, torch.zeros_like(x[0]), eps, 1).sum().backward()
 
 
 def apply_muse_glimmer_patches() -> None:

@@ -184,16 +184,17 @@ def test_the_query_and_key_kernel_path_computes_upstreams_arithmetic(qk, eager_k
     projection = _stream()
     stock = _value_and_grad(upstream, qk, projection, _heads)
     fused = _value_and_grad(lambda module, t: module(t), qk, projection, _heads)
-    assert eager_kernel == [((2 * TOKENS, HEADS * HEAD_DIM), HEADS)], "one row a token, one group a head"
+    assert eager_kernel == [((2 * TOKENS * HEADS, HEAD_DIM), 1)], "one row a head of a token"
     assert fused[0].shape == (2, HEADS, TOKENS, HEAD_DIM)
     for fused_value, stock_value in zip(fused, stock, strict=True):
         torch.testing.assert_close(fused_value, stock_value, rtol=1e-5, atol=1e-6)
 
 
-def test_a_norm_over_the_whole_row_fails_the_comparison(qk, eager_kernel, monkeypatch):
-    monkeypatch.setattr(
-        muse_glimmer, "grouped_rms_norm", lambda x, weight, eps, groups: _reference_norm(x, weight, eps, 1)
-    )
+def test_a_norm_over_a_tokens_whole_row_fails_the_comparison(qk, eager_kernel, monkeypatch):
+    def over_all_heads(x, weight, eps, groups):
+        return _reference_norm(x.view(-1, HEADS * HEAD_DIM), weight.repeat(HEADS), eps, 1).view_as(x)
+
+    monkeypatch.setattr(muse_glimmer, "grouped_rms_norm", over_all_heads)
     upstream = modeling_muse_glimmer.MuseGlimmerRMSNorm.forward.__wrapped__
     states = _heads(_stream())
     with pytest.raises(AssertionError):
@@ -216,16 +217,12 @@ def test_the_warm_up_covers_each_variant_the_models_norms_run():
     attention = next(m for m in model.modules() if isinstance(m, modeling_muse_glimmer.MuseGlimmerTextAttention))
     eps, head_dim = text.rms_norm_eps, attention.head_dim
     assert text.post_norm_eps != eps, "the tiny model would cover one sandwich norm epsilon"
-    expected = {(device, fp32, fp32, text.hidden_size, 1, norm_eps) for norm_eps in (eps, text.post_norm_eps)}
-    for heads in (1, 2, 16):
-        expected |= {(device, dtype, dtype, heads * head_dim, heads, eps) for dtype in (bf16, fp32)}
-    assert norm_kernel_layouts(model) == expected
-
-
-def test_the_warmed_head_counts_cover_each_class_triton_compiles_apart():
-    """One count that is 1, one multiple of 16 and one that is neither: a rank's share of the heads lands in one."""
-    counts = muse_glimmer._WARMED_HEAD_COUNTS
-    assert {(heads == 1, heads % 16 == 0) for heads in counts} == {(True, False), (False, True), (False, False)}
+    sandwich_eps = (eps, text.post_norm_eps)
+    # An fp32 projection hands its norm fp32, or bf16 under autocast; a bf16 one hands bf16 alone.
+    expected = {(device, fp32, text.hidden_size, norm_eps) for norm_eps in sandwich_eps}
+    assert norm_kernel_layouts(model) == expected | {(device, fp32, head_dim, eps), (device, bf16, head_dim, eps)}
+    expected = {(device, bf16, text.hidden_size, norm_eps) for norm_eps in sandwich_eps}
+    assert norm_kernel_layouts(model.to(bf16)) == expected | {(device, bf16, head_dim, eps)}
 
 
 def test_the_warm_up_compiles_nothing_off_cuda(monkeypatch):

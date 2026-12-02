@@ -313,6 +313,19 @@ the native expert adapters trainable again (`apply_expert_lora_trainability`) an
 an active adapter that trains holds, less the weights its variant keeps frozen, through PEFT's own `set_requires_grad`
 (`apply_cp_adapter_trainability`).
 
+## Fused LoRA update
+
+A PEFT LoRA `Linear` computes `base(x) + scaling * lora_B(lora_A(dropout(x)))`. That is the `lora_B` product, a scaled copy of it and a sum, each a pass over an output-sized tensor in the forward and again in the backward. Halo's forward lets the `lora_B` GEMM accumulate the scaled update into the base layer's output (`addmm_` with `alpha=scaling`), so an adapter costs its two GEMMs and nothing else. `halo/models/lora_update.py` patches it over PEFT's forward at load, and `HALO_LORA_FUSED_UPDATE=0` runs PEFT's.
+
+The fused forward takes a call whose base layer is a plain `nn.Linear` and whose input, base weight and adapter weights share one dtype. Autocast must be off or cast to that dtype. It accumulates every active adapter in turn. PEFT's forward runs every other call:
+
+- a disabled or merged layer, DoRA or another variant, a `lora_bias`;
+- a base layer that is not exactly `nn.Linear`, such as a `Conv1D` or a subclass, and a base PEFT wraps in a layer class of its own, as it does a bitsandbytes one;
+- a call with `adapter_names` or any other argument;
+- fp32 weights under bf16 autocast.
+
+The update is PEFT's up to rounding: the fused sum is rounded once, where PEFT rounds the product, its scaling and the sum. The tests hold the fused output and gradients within 1.5 times PEFT's own distance from an fp64 copy of PEFT's forward, in fp32 and bf16. `tests/cpu/models/test_lora_fused_update.py` holds that and every fallback, and `tests/gpu/models/test_lora_fused_update.py` holds it on CUDA and on a tiny Muse Glimmer under both checkpointing modes.
+
 ## Measured cost
 
 Both tables measured on the Blackwell image, Halo 1.1.0 or earlier.

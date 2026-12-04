@@ -327,6 +327,27 @@ The fused forward takes a call whose base layer is a plain `nn.Linear` and whose
 
 The update is PEFT's up to rounding: the fused sum is rounded once, where PEFT rounds the product, its scaling and the sum. The tests hold the fused output and gradients within 1.5 times PEFT's own distance from an fp64 copy of PEFT's forward, in fp32 and bf16. `tests/cpu/models/test_lora_fused_update.py` holds that and every fallback, and `tests/gpu/models/test_lora_fused_update.py` holds it on CUDA and on a tiny Muse Glimmer under both checkpointing modes.
 
+## Selective recompute
+
+Under gradient checkpointing a decoder layer runs twice a step, and the second run repeats every frozen GEMM. A single-process SFT run spends memory it has measured to be free on skipping part of that (`RecomputePlan`, `halo/models/gradient_checkpointing.py`), in two ways:
+
+- **Replayed updates.** The fused forward's first pass caches a LoRA layer's output, base product and update together, on the recompute scope of the open checkpoint. The recompute returns that tensor and multiplies nothing. A custom autograd function saves the same two tensors in either pass (the low-rank activation and `lora_B`), so the backward is the one a recomputed forward gives: its gradients are the cached pass's, bit for bit. The widest inputs are cached first, since a cached byte spares GEMM time in proportion to the input width. The call must hold one active adapter on a bias-free base.
+- **Kept layers.** With every update cached, the last layers of the forward run unchecked while room remains. Their activations stay, backward frees them before any recompute allocates, and they cache no update. This spares the launches of a whole recompute, which pays where the host bounds the step.
+
+The plan never spends what merely happens to be free:
+
+- A step with more tokens than any before runs fully checkpointed. Its peak over its start is the transient the plan reserves from then on, beside `DEVICE_MARGIN` (4%) of the device. That step also counts the bytes of every cacheable output.
+- The budget of a later step is the memory in the process's reach, less the margin, the bytes held at the step's start and the transient, divided by `PLAN_SLACK` (1.05). A kept layer's cost is measured on the first one kept, which runs alone and is charged the whole transient.
+- The first planned step spends half the budget. Each step's peak is read after its backward. A step that spent more than it was charged scales every later charge by the ratio, and the plan spends the whole budget only after a step of measured costs.
+- The plan restarts the device's peak statistics when a step begins and reads them at the end of `training_step`, so each step is charged its own peak. A reader of `torch.cuda.max_memory_allocated` sees the latest step's peak, as it does under `enable_efficiency_metrics`.
+- A forward outside a training step, an evaluation included, caches and keeps nothing.
+
+It runs at world size 1 with `gradient_checkpointing: true`, in both checkpointing modes, and installs the recompute scopes itself. FSDP2 needs every rank to run a layer equally often, so a multi-process run plans nothing. A run with [`gradient_checkpointing_plan: auto`](../training-methods/callbacks.md#gradientcheckpointingplancallback) plans nothing either, since that plan spends the same free memory. The cached output shares the first pass's storage: a module that writes in place to a LoRA layer's output raises at the replay, naming the knob. One log line reports each change of plan. `HALO_SELECTIVE_RECOMPUTE=0` turns it off.
+
+On the Muse Glimmer 30B LoRA reference row on one H100, behind the [head cross-entropy kernel](../training-methods/sft.md#head-cross-entropy-kernel) that frees the room, it raised throughput by 17% at 4,096 tokens, 19% at 2,048, and 11% at each of the two full-card batches, with a peak reservation of 75.6 GiB of the 78.5 GiB in reach. At 1,024 tokens and batch 1, where the host bounds the step, replay alone gave nothing and the kept layers 3% to 11% between repeats. Losses match the fully checkpointed run's to rounding.
+
+`tests/cpu/models/test_selective_recompute.py` holds the plan against scripted device memory (the measured step, the ramp, replay by width, an overrun, a larger step) and holds a planned step of a tiny LoRA Muse Glimmer to the plain step's loss and gradients, counting layer runs and frozen products. `tests/gpu/models/test_lora_fused_update.py` holds the replayed update on CUDA.
+
 ## Measured cost
 
 Both tables measured on the Blackwell image, Halo 1.1.0 or earlier.

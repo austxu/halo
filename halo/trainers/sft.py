@@ -13,12 +13,18 @@ from transformers import Trainer
 from trl import SFTTrainer
 from trl.trainer.utils import entropy_from_logits
 
+from halo.callbacks.gradient_checkpointing_plan import GradientCheckpointingPlanCallback
 from halo.distributed.context_parallel.sequence_chunks import cp_local_targets, cp_shift_against_full_labels
 from halo.env import env_flag
 from halo.kernels.head_cross_entropy import head_cross_entropy, warm_head_cross_entropy
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX, shift_labels_left
 from halo.model_loading.tokenizer_setup import resolve_tokenizer
 from halo.models.attention.tree_plan import TREE_ATTENTION_KEY
+from halo.models.gradient_checkpointing import (
+    enable_scoped_gradient_checkpointing,
+    recompute_plan,
+    uses_selective_recompute,
+)
 from halo.models.introspection.unwrapping import base_transformers_model
 from halo.models.moe.balancing import expert_load_token_weights
 from halo.models.moe.config_fields import require_router_aux_loss_coef
@@ -152,8 +158,9 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
     # False for a subclass whose own loss records none of the loss metrics below: their per-log flush would be a
     # world collective carrying nothing.
     RECORDS_LOSS_METRICS: ClassVar[bool] = True
-    # Resolved when training starts, on the model and arguments the run then holds.
+    # Both resolved when training starts, on the model, arguments and callbacks the run then holds.
     _fused_head: ProjectedModel | None = None
+    _selective_recompute: bool = False
 
     def __init__(self, *args, **kwargs):
         _replace_chunked_nll_loss_type(get_ctor_config(args, kwargs, _CTOR_POSITIONS))
@@ -176,7 +183,21 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
 
     def train(self, *args, **kwargs):
         self._fused_head = self._resolve_fused_head()
+        self._selective_recompute = self._uses_selective_recompute()
+        if self._selective_recompute:
+            # A replayed GEMM is cached in the scope its checkpoint's two passes share.
+            enable_scoped_gradient_checkpointing(
+                self.model, gradient_checkpointing_kwargs=self.args.gradient_checkpointing_kwargs or {}
+            )
         return super().train(*args, **kwargs)
+
+    def training_step(self, model, inputs, num_items_in_batch=None):
+        if not self._selective_recompute or "input_ids" not in inputs:
+            return super().training_step(model, inputs, num_items_in_batch)
+        recompute_plan.begin_step(inputs["input_ids"].numel(), self.accelerator.device)
+        loss = super().training_step(model, inputs, num_items_in_batch)
+        recompute_plan.end_step()
+        return loss
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         """Under CP, the wrapper's loss on this rank's chunk. Metrics are recorded for the once-per-log flush, where
@@ -210,6 +231,18 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
             self._loss_metrics["train" if training else "eval"], outputs, inputs, labels, cp_shard, training=training
         )
         return (loss, outputs) if return_outputs else loss
+
+    def _uses_selective_recompute(self) -> bool:
+        """Single-process only, as the plan's layer choices are rank-local and FSDP2 needs every rank to run a layer
+        equally often; and never beside ``gradient_checkpointing_plan: auto``, which spends the same free memory."""
+        return (
+            uses_selective_recompute()
+            and get_global_world_size() == 1
+            and bool(self.args.gradient_checkpointing)
+            and not any(
+                isinstance(callback, GradientCheckpointingPlanCallback) for callback in self.callback_handler.callbacks
+            )
+        )
 
     def _resolve_fused_head(self) -> ProjectedModel | None:
         """The backbone and frozen output embedding a training step's loss is computed from under

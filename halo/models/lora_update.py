@@ -9,9 +9,10 @@ import functools
 import torch
 from peft.tuners.lora.layer import Linear as LoraLinear
 from torch import nn
+from torch.autograd.function import once_differentiable
 
 from halo.env import env_flag
-from halo.models.gradient_checkpointing import patch_layer_forward
+from halo.models.gradient_checkpointing import frozen_gemm_replay_slot, patch_layer_forward
 from halo.models.upstream.upstream_guard import verify_upstream_parameters
 
 _FORWARD_ATTR = "_halo_fused_lora_update"
@@ -45,6 +46,38 @@ def fusable_adapters(layer: LoraLinear, x: torch.Tensor, args: tuple, kwargs: di
     return adapters
 
 
+class _ReplayedUpdate(torch.autograd.Function):
+    """``rows @ weight.T + scaling * low_rank @ lora_b.T`` for a frozen ``weight``, computed by the first pass of a
+    checkpoint and read back from ``slot`` by its recompute, which multiplies nothing. Both passes save the same two
+    tensors, as a non-reentrant checkpoint matches them by position."""
+
+    @staticmethod
+    def forward(ctx, rows, weight, low_rank, lora_b, scaling, slot):
+        output = slot.get("output")
+        if output is None:
+            output = (rows @ weight.t()).addmm_(low_rank, lora_b.t(), alpha=scaling)
+            # Shares the first pass's storage, so a later in-place write to that output shows in the version.
+            slot["output"], slot["version"] = output.detach(), output._version
+        elif output._version != slot["version"]:
+            raise RuntimeError(
+                "A LoRA layer's output was modified in place after its first checkpoint pass cached it for the "
+                "recompute, so the replay would return the modified values. Set HALO_SELECTIVE_RECOMPUTE=0 for this "
+                "model, or make the op that follows the layer out-of-place."
+            )
+        ctx.weight, ctx.scaling = weight, scaling
+        ctx.save_for_backward(low_rank, lora_b)
+        return output
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, grad_output):
+        low_rank, lora_b = ctx.saved_tensors
+        rows_grad = grad_output @ ctx.weight if ctx.needs_input_grad[0] else None
+        low_rank_grad = (grad_output @ lora_b) * ctx.scaling
+        lora_b_grad = (low_rank.t() @ grad_output).t() * ctx.scaling
+        return rows_grad, None, low_rank_grad, lora_b_grad, None, None
+
+
 def _build_forward(original):
     @functools.wraps(original)
     def forward(self, x, *args, **kwargs):
@@ -54,7 +87,14 @@ def _build_forward(original):
         # On rows the base output is no view of another tensor, so the GEMM writes into it and autograd hands its
         # gradient on as it arrives.
         rows = x.reshape(-1, x.shape[-1])
-        result = self.base_layer(rows)
+        base = self.base_layer
+        slot = frozen_gemm_replay_slot(self, rows, base.weight) if len(adapters) == 1 and base.bias is None else None
+        if slot is not None:
+            low_rank = self.lora_A[adapters[0]](self.lora_dropout[adapters[0]](rows))
+            lora_b, scaling = self.lora_B[adapters[0]].weight, self.scaling[adapters[0]]
+            result = _ReplayedUpdate.apply(rows, base.weight, low_rank, lora_b, scaling, slot)
+            return result.view(*x.shape[:-1], result.shape[-1])
+        result = base(rows)
         for adapter in adapters:
             low_rank = self.lora_A[adapter](self.lora_dropout[adapter](rows))
             result.addmm_(low_rank, self.lora_B[adapter].weight.t(), alpha=self.scaling[adapter])

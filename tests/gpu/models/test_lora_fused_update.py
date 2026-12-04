@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """The fused LoRA update on CUDA against an fp64 copy of PEFT's forward and PEFT's own, forward and backward, in bf16
 and fp32 and under autocast, then a tiny Muse Glimmer with adapters on every projection, the knob on and off, through
-both checkpointing modes."""
+both checkpointing modes, and that model under a plan that replays its frozen GEMMs."""
 
 import contextlib
 import copy
@@ -12,6 +12,9 @@ from peft import LoraConfig, get_peft_model
 from peft.tuners.lora.layer import Linear as LoraLinear
 from torch import nn
 
+import halo.models.gradient_checkpointing as gradient_checkpointing
+import halo.models.lora_update as lora_update
+from halo.models.gradient_checkpointing import DeviceMemory, RecomputePlan, enable_scoped_gradient_checkpointing
 from halo.models.lora_update import patch_lora_linear_forward
 from tests.common.harness import gpu_test_main, record_check
 from tests.common.numerics import fro_rel_err
@@ -60,6 +63,23 @@ def counted_accumulations(alpha_scale: float = 1.0):
         yield calls
     finally:
         torch.Tensor.addmm_ = addmm_
+
+
+@contextlib.contextmanager
+def counted_replays():
+    """The forwards of the replayed update, first pass and recompute alike."""
+    forward = lora_update._ReplayedUpdate.forward
+    calls = []
+
+    def spy(ctx, *args):
+        calls.append(1)
+        return forward(ctx, *args)
+
+    lora_update._ReplayedUpdate.forward = staticmethod(spy)
+    try:
+        yield calls
+    finally:
+        lora_update._ReplayedUpdate.forward = staticmethod(forward)
 
 
 def _layer(in_features: int, out_features: int, dtype: torch.dtype, dropout: float) -> LoraLinear:
@@ -188,6 +208,37 @@ def test_model_matches_peft(reentrant):
     assert worst < MODEL_GRAD_TOL, f"reentrant={reentrant}: {worst:.2e}"
 
 
+def test_a_replayed_update_matches_the_recomputed_one(reentrant):
+    """A plan with room for everything: its second step replays every frozen GEMM and keeps one layer."""
+    model = _lora_model()
+    enable_scoped_gradient_checkpointing(model, gradient_checkpointing_kwargs={"use_reentrant": reentrant})
+    model.train()
+    generator = torch.Generator().manual_seed(5)
+    input_ids = torch.randint(5, model.config.text_config.vocab_size, (2, 19), generator=generator).cuda()
+    batch = {"input_ids": input_ids, "labels": input_ids.clone()}
+    stock_loss, stock = _loss_and_grads(model, batch, "1", forwards=2)
+    plan = RecomputePlan(lambda device, restart_peak: DeviceMemory(0, 0, 1 << 40, 1 << 40))
+    previous, gradient_checkpointing.recompute_plan = gradient_checkpointing.recompute_plan, plan
+    try:
+        for _ in range(2):
+            plan.begin_step(input_ids.numel(), input_ids.device)
+            with counted_replays() as replays:
+                model.zero_grad()
+                torch.manual_seed(7)
+                loss = model(use_cache=False, **batch).loss
+                loss.backward()
+            plan.end_step()
+    finally:
+        gradient_checkpointing.recompute_plan = previous
+    adapted = sum(isinstance(module, LoraLinear) for module in model.modules())
+    assert plan.kept_layers == 1 and 0 < len(replays) < 2 * adapted, f"{len(replays)} replayed forwards"
+    grads = {n: p.grad for n, p in model.named_parameters() if p.grad is not None}
+    assert abs(loss.item() - stock_loss) <= MODEL_LOSS_TOL * abs(stock_loss), (loss.item(), stock_loss)
+    assert grads.keys() == stock.keys()
+    worst = max(fro_rel_err(grads[name], grad) for name, grad in stock.items() if grad.norm() > 0)
+    assert worst < MODEL_GRAD_TOL, f"reentrant={reentrant}: {worst:.2e}"
+
+
 @gpu_test_main(exact_world_size=1, prefix="lora_fused_update", partial_state=False)
 def run(ctx) -> dict:
     patch_lora_linear_forward()
@@ -199,6 +250,12 @@ def run(ctx) -> dict:
     record_check(checks, "wrong_scaling", test_a_wrong_scaling_fails_the_comparison)
     for reentrant in (None, True, False):
         record_check(checks, f"model[reentrant={reentrant}]", lambda: test_model_matches_peft(reentrant))
+    for reentrant in (True, False):
+        record_check(
+            checks,
+            f"replayed[reentrant={reentrant}]",
+            lambda: test_a_replayed_update_matches_the_recomputed_one(reentrant),
+        )
     return {"checks": checks}
 
 

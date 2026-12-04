@@ -333,6 +333,8 @@ The fused forward still reads its input twice, in the base product and in the dr
 
 The node draws its mask with `torch.native_dropout`, the call `F.dropout` makes on CUDA, so the masks and every later draw are the stock ones; the GPU test compares them bit for bit. It takes a `lora_dropout` that is exactly `nn.Dropout` (not in place) or `nn.Identity`. The node supports no second derivative. Under [selective recompute](#selective-recompute) it holds the replay slot.
 
+On CUDA the backward masks that gradient in place on one Triton launch (`halo/kernels/masked_scale.py`), where the stock dropout backward makes two passes into two new tensors. The kernel rounds as the stock ops do, and `tests/gpu/kernels/test_masked_scale_kernel.py` holds it to them bit for bit, the sign of a dropped cell included. `HALO_LORA_MASK_KERNEL=0` leaves the stock backward.
+
 ## Selective recompute
 
 Under gradient checkpointing a decoder layer runs twice a step, and the second run repeats every frozen GEMM. A single-process SFT run spends memory it has measured to be free on skipping part of that (`RecomputePlan`, `halo/models/gradient_checkpointing.py`), in two ways:

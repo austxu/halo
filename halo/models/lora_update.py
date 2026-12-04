@@ -1,8 +1,8 @@
 """PEFT's LoRA ``Linear`` forward with each adapter's update accumulated into the base layer's output by the ``lora_B``
 GEMM itself, behind ``HALO_LORA_FUSED_UPDATE``: no scaled copy of the update and no sum, forward or backward. Under
 ``HALO_LORA_FUSED_INPUT_GRADIENT`` one node holds the layer, and its backward accumulates the frozen weight's product
-into the adapter's input gradient. The saved PEFT forward runs every call the fused one does not take (see
-``fusable_adapters``)."""
+into the adapter's input gradient, masked in place on one launch (``HALO_LORA_MASK_KERNEL``). The saved PEFT forward
+runs every call the fused one does not take (see ``fusable_adapters``)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ from torch import nn
 from torch.autograd.function import once_differentiable
 
 from halo.env import env_flag
+from halo.kernels.masked_scale import masked_scale, warm_masked_scale
 from halo.models.gradient_checkpointing import frozen_gemm_replay_slot, patch_layer_forward
+from halo.models.kernel_warmups import register_kernel_warmup
 from halo.models.upstream.upstream_guard import verify_upstream_parameters
 
 _FORWARD_ATTR = "_halo_fused_lora_update"
@@ -27,6 +29,10 @@ def uses_fused_lora_update() -> bool:
 
 def uses_fused_input_gradient() -> bool:
     return env_flag("HALO_LORA_FUSED_INPUT_GRADIENT", True)
+
+
+def uses_mask_kernel() -> bool:
+    return env_flag("HALO_LORA_MASK_KERNEL", True)
 
 
 def fusable_adapters(layer: LoraLinear, x: torch.Tensor, args: tuple, kwargs: dict) -> list[str]:
@@ -123,7 +129,10 @@ class _AdaptedProduct(torch.autograd.Function):
             rows_grad = low_rank_grad @ lora_a
             if mask:
                 kept = 0.0 if ctx.rate == 1 else 1.0 / (1.0 - ctx.rate)
-                rows_grad = torch.ops.aten.native_dropout_backward(rows_grad, mask[0], kept)
+                if uses_mask_kernel():
+                    masked_scale(rows_grad, mask[0], kept, inplace=True)
+                else:
+                    rows_grad = torch.ops.aten.native_dropout_backward(rows_grad, mask[0], kept)
             rows_grad.addmm_(grad_output, ctx.weight)
         lora_a_grad = low_rank_grad.t() @ dropped if needs_a else None
         lora_b_grad = (low_rank.t() @ grad_output).t() * ctx.scaling if needs_b else None
@@ -174,9 +183,20 @@ def _build_forward(original):
     return forward
 
 
+def warm_mask_kernel(model: nn.Module) -> None:
+    """Compile the mask kernel for each dtype a CUDA ``nn.Linear`` of ``model`` holds, the dtypes an adapter over it
+    would hand the kernel. Rank-local, no collective; a no-op with the knob off."""
+    if not uses_mask_kernel() or not torch.cuda.is_available():
+        return
+    layouts = {(m.weight.device, m.weight.dtype) for m in model.modules() if isinstance(m, nn.Linear)}
+    for device, dtype in sorted(layouts, key=str):
+        warm_masked_scale(device, dtype)
+
+
 def patch_lora_linear_forward() -> None:
     """Idempotent. Replace PEFT's LoRA ``Linear.forward`` with the fused forward that falls back to it; a moved
     upstream signature raises."""
+    register_kernel_warmup(warm_mask_kernel)
     if getattr(LoraLinear.forward, _FORWARD_ATTR, False):
         return
     verify_upstream_parameters(LoraLinear.forward, ("self", "x", "args", "kwargs"), "patch_lora_linear_forward")

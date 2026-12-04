@@ -6,6 +6,7 @@ import functools
 import itertools
 import logging
 import os
+from collections.abc import Callable
 
 import numpy as np
 import pyarrow as pa
@@ -88,24 +89,39 @@ def _token_table(ids: np.ndarray, lengths: np.ndarray) -> pa.Table:
 
 
 def _encode_run(
-    run: int, *, texts: pa.ChunkedArray, bounds: np.ndarray, encoder, cap: int | None, eos_id: int | None
+    run: int,
+    *,
+    texts: pa.ChunkedArray,
+    bounds: np.ndarray,
+    encoder,
+    cap: int | None,
+    eos_id: int | None,
+    finish_batch: Callable[[pa.Table], pa.Table] | None,
 ) -> pa.Table:
-    """Rows ``bounds[run]`` to ``bounds[run + 1]`` as closed token rows; a null or empty text is a rejected row."""
+    """Rows ``bounds[run]`` to ``bounds[run + 1]`` as closed token rows, through ``finish_batch`` when given; a null
+    or empty text is a rejected row."""
     # A worker is one of the row's processes: the Rust encoder stays on its thread.
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     start, end = int(bounds[run]), int(bounds[run + 1])
     kept = [text for text in texts.slice(start, end - start).to_pylist() if text]
     ids, lengths = encoder.encode(kept) if kept else (np.empty(0, dtype=TOKEN_ID_DTYPE), np.empty(0, dtype=np.int64))
-    return _token_table(*close_rows(ids, lengths, cap, eos_id))
+    table = _token_table(*close_rows(ids, lengths, cap, eos_id))
+    return table if finish_batch is None else finish_batch(table)
 
 
-def _balanced_bounds(texts: pa.ChunkedArray, runs: int) -> np.ndarray:
+def _balanced_bounds(sizes: np.ndarray, runs: int) -> np.ndarray:
     """Row boundaries of at most ``runs`` contiguous runs holding about equal bytes of text."""
-    sizes = pc.fill_null(pc.binary_length(texts), 0).to_numpy()
     ends = np.cumsum(sizes, dtype=np.int64)
     targets = ends[-1] * np.arange(1, runs) / runs
     cuts = np.searchsorted(ends, targets, side="left") + 1
     return np.unique(np.concatenate(([0], np.minimum(cuts, sizes.size), [sizes.size])))
+
+
+def _batch_bounds(sizes: np.ndarray, batch_rows: int) -> np.ndarray:
+    """Row boundaries of the runs holding ``batch_rows`` non-empty texts each, the last one the rest."""
+    kept = np.cumsum(sizes > 0)
+    full = np.flatnonzero((sizes > 0) & (kept % batch_rows == 0) & (kept < kept[-1])) + 1
+    return np.concatenate(([0], full, [sizes.size]))
 
 
 def _matches_tokenizer_call(tokenizer: PreTrainedTokenizerBase, encoder, texts: pa.ChunkedArray) -> bool:
@@ -128,11 +144,17 @@ def encode_text_rows(
     truncate: bool,
     num_proc: int,
     path_stem: str,
+    batch_rows: int | None = None,
+    finish_batch: Callable[[pa.Table], pa.Table] | None = None,
 ) -> Dataset | None:
     """``input_ids`` and ``attention_mask`` of every row of ``dataset`` with a non-empty text, in row order, built by
     ``num_proc`` workers into Arrow files under ``path_stem``: what the per-row text map and its rejected-row filter
     produce. None when the encoder disagrees with the tokenizer's call on the first rows, before anything is written.
-    Call it where :func:`supports_bulk_text_encoding` holds."""
+    Call it where :func:`supports_bulk_text_encoding` holds.
+
+    With ``batch_rows`` a worker hands ``finish_batch`` those rows in batches of exactly that many, the last one the
+    rest, and writes what it returns: the batches a ``datasets`` map of that batch size over the rows would see. That
+    needs an EOS on every row and at least one non-empty text, so the batches are known before any text is encoded."""
     if dataset._indices is not None:
         dataset = dataset.flatten_indices()
     texts = dataset.data.column(text_field)
@@ -146,10 +168,25 @@ def encode_text_rows(
         return None
     eos_id = tokenizer.eos_token_id if append_eos else None
     cap = None if not truncate else max_length if eos_id is None else max_length - 1
-    bounds = _balanced_bounds(texts, num_proc * _RUNS_PER_WORKER)
+    sizes = pc.fill_null(pc.binary_length(texts), 0).to_numpy()
+    if batch_rows is None:
+        bounds = _balanced_bounds(sizes, num_proc * _RUNS_PER_WORKER)
+    elif eos_id is None or not sizes.any():
+        raise ValueError("Batches of encoded rows need an EOS on every row and a non-empty text to hold.")
+    else:
+        bounds = _batch_bounds(sizes, batch_rows)
     logger.info(
         f"Encoding {len(texts)} texts in {len(bounds) - 1} runs on {num_proc} workers "
         f"({'piecewise BPE' if split is not None else 'batch encoder'})"
     )
-    build_run = functools.partial(_encode_run, texts=texts, bounds=bounds, encoder=encoder, cap=cap, eos_id=eos_id)
-    return build_tables_in_forks(build_run, len(bounds) - 1, num_proc, path_stem)
+    build_run = functools.partial(
+        _encode_run, texts=texts, bounds=bounds, encoder=encoder, cap=cap, eos_id=eos_id, finish_batch=finish_batch
+    )
+    costs = np.add.reduceat(sizes, bounds[:-1]).tolist()
+    encoded = build_tables_in_forks(build_run, len(bounds) - 1, num_proc, path_stem, costs)
+    if finish_batch is not None:
+        return encoded
+    # A map's output keeps its input's info and split, with the features of what it wrote.
+    info = dataset.info.copy()
+    info.features = encoded.features
+    return Dataset(encoded.data, info=info, split=dataset.split)

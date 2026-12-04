@@ -7,6 +7,7 @@ import tempfile
 from collections.abc import Callable
 from typing import Any
 
+import pyarrow.compute as pc
 import torch
 from datasets import Dataset, Features
 from jinja2 import TemplateError
@@ -24,10 +25,13 @@ from halo.data.completion_spans import (
 )
 from halo.data.conversation import TEMPLATE_COLUMN_KNOBS, reject_unsupported_media_parts, resolve_json_value
 from halo.data.pipeline.coordinated_map import (
+    PACK_BATCH_ROWS,
     coordinated_filter,
     coordinated_map,
     find_scratch_cache_dir,
+    pack_document_batch,
     resolve_map_num_proc,
+    restore_document_format,
     run_load_rank_first,
 )
 from halo.data.pipeline.rejected_rows import is_valid_example, report_rejected_rows
@@ -132,6 +136,18 @@ def _report_dropped_rows(
     report_rejected_rows(original_len, kept_len, context)
 
 
+def _dropped_row_report(config: PreprocessingConfig, split_name: str) -> dict[str, str]:
+    """What :func:`_report_dropped_rows` says of rows the tokenization of ``split_name`` dropped."""
+    return {
+        "stage": "tokenization",
+        "cause": (
+            "a wrong field name (check conversation_field / text_field) or an "
+            "assistant_message_template that does not match the rendered assistant turn"
+        ),
+        "context": f"tokenization of '{split_name}' (rows over max_length={config.max_length})",
+    }
+
+
 def _drop_rejected_rows(
     tokenized: Dataset,
     config: PreprocessingConfig,
@@ -193,17 +209,25 @@ def _row_processor(
 
 
 def _encode_text_in_bulk(
-    dataset: Dataset, tokenizer: PreTrainedTokenizer, config: PreprocessingConfig, split_name: str
+    dataset: Dataset, tokenizer: PreTrainedTokenizer, config: PreprocessingConfig, split_name: str, *, pack: bool
 ) -> Dataset | None:
-    """COLLECTIVE: the rows the text row map and its rejected-row filter leave, from :func:`encode_text_rows`. None
-    where the row map must run: another mode, outside :func:`scratch_dataset_maps` (the rows are files no later run
-    may key on), an empty split, a tokenizer or column :func:`supports_bulk_text_encoding` refuses, or an encoder
-    that disagrees with the tokenizer's call."""
+    """COLLECTIVE: the rows the text row map and its rejected-row filter leave, from :func:`encode_text_rows`; with
+    ``pack`` the rows :func:`coordinated_pack` makes of them, packed by the worker that encoded them. None where
+    the maps must run: another mode, outside :func:`scratch_dataset_maps` (the rows are files no later run may key
+    on), an empty split, a tokenizer or column :func:`supports_bulk_text_encoding` refuses, or an encoder that
+    disagrees with the tokenizer's call."""
     staging_dir = find_scratch_cache_dir()
     if config.mode != "text" or staging_dir is None or not len(dataset):
         return None
     if not supports_bulk_text_encoding(tokenizer, dataset, config.text_field):
         return None
+    operation = f"tokenizing and packing {split_name}" if pack else f"tokenizing {split_name}"
+    packing = {}
+    if pack:
+        finish_batch = functools.partial(
+            pack_document_batch, seq_length=config.max_length, strategy=config.packing_strategy
+        )
+        packing = {"batch_rows": PACK_BATCH_ROWS, "finish_batch": finish_batch}
     encode = functools.partial(
         encode_text_rows,
         dataset,
@@ -214,11 +238,42 @@ def _encode_text_in_bulk(
         truncate=not config.pack_sequences,
         num_proc=resolve_map_num_proc(config.num_proc),
         path_stem=os.path.join(tempfile.mkdtemp(prefix=f"text-rows-{split_name}-", dir=staging_dir), "rows"),
+        **packing,
     )
-    tokenized = run_load_rank_first(encode, f"map operation (tokenizing {split_name})")
+    tokenized = run_load_rank_first(encode, f"map operation ({operation})")
     if tokenized is None:
         logger.warning(f"Bulk text encoding disagrees with the tokenizer's call on {split_name}: mapping row by row")
     return tokenized
+
+
+def tokenize_packed_text(
+    dataset: Dataset, tokenizer: PreTrainedTokenizer, config: PreprocessingConfig, split_name: str = "train"
+) -> Dataset | None:
+    """COLLECTIVE: the packed rows of :func:`tokenize_dataset` then :func:`coordinated_pack`, each batch encoded and
+    packed by one worker with no copy of the unpacked rows between. None where the two steps must run apart: wherever
+    the bulk encoder does not run, a row without an EOS (an empty row would then decide the batches) or baked labels.
+    Refuses a split that keeps no row as tokenization does."""
+    reject_unrendered_reasoning_effort(tokenizer, config.reasoning_effort_field)
+    tokenizer = resolve_tokenizer_backend(tokenizer, config.tokenizer_backend)
+    if not config.append_eos or tokenizer.eos_token_id is None or config.train_on_completions_only:
+        return None
+    if config.mode != "text" or find_scratch_cache_dir() is None:
+        return None
+    if not supports_bulk_text_encoding(tokenizer, dataset, config.text_field):
+        return None
+    # With an EOS on every row, the rows a text row map keeps are the non-empty texts.
+    sizes = pc.binary_length(dataset.flatten_indices().data.column(config.text_field))
+    documents = pc.sum(pc.greater(sizes, 0)).as_py() or 0
+    packed = None
+    if documents:
+        logger.info(f"Tokenizing and packing {split_name} split ({len(dataset)} examples)...")
+        packed = _encode_text_in_bulk(dataset, tokenizer, config, split_name, pack=True)
+        if packed is None:
+            return None
+        document_format = {"type": None, "format_kwargs": {}, "columns": ["input_ids"], "output_all_columns": False}
+        packed = restore_document_format(packed, document_format, ["input_ids"])
+    _report_dropped_rows(len(dataset), documents, config, split_name, **_dropped_row_report(config, split_name))
+    return packed
 
 
 def _bake_labels(
@@ -279,15 +334,8 @@ def tokenize_dataset(
         eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
 
     logger.info(f"Tokenizing {split_name} split ({len(dataset)} examples)...")
-    dropped = {
-        "stage": "tokenization",
-        "cause": (
-            "a wrong field name (check conversation_field / text_field) or an "
-            "assistant_message_template that does not match the rendered assistant turn"
-        ),
-        "context": f"tokenization of '{split_name}' (rows over max_length={config.max_length})",
-    }
-    tokenized = _encode_text_in_bulk(dataset, tokenizer, config, split_name)
+    dropped = _dropped_row_report(config, split_name)
+    tokenized = _encode_text_in_bulk(dataset, tokenizer, config, split_name, pack=False)
     if tokenized is not None:
         _report_dropped_rows(len(dataset), len(tokenized), config, split_name, **dropped)
     else:

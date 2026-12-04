@@ -7,6 +7,7 @@ import dataclasses
 import re
 
 import numpy as np
+import pyarrow as pa
 import pytest
 from datasets import Dataset
 from tokenizers import AddedToken, normalizers, pre_tokenizers
@@ -72,6 +73,71 @@ def test_a_selection_encodes_its_own_rows(tmp_path) -> None:
         dataset, tokenizer, text_field="text", num_proc=2, path_stem=str(tmp_path / "r"), **knobs
     )
     assert encoded.to_list() == _row_map_rows(tokenizer, [texts[row] for row in picked], **knobs).to_list()
+
+
+def _with_batch_size(batch: pa.Table) -> pa.Table:
+    return batch.append_column("batch_size", pa.array([batch.num_rows] * batch.num_rows, pa.int64()))
+
+
+@pytest.mark.parametrize("num_proc", [1, 4])
+def test_batches_hold_exactly_the_rows_a_map_over_the_kept_rows_would(tmp_path, num_proc) -> None:
+    """Rejected rows fall anywhere, the last batch is the remainder, and no batch is empty though the texts end on
+    rejected rows."""
+    tokenizer = build_whole_text_bpe(merges_across_spaces=False)
+    texts = (_texts() * 3)[:150] + ["", None]
+    knobs = {"max_length": 4096, "append_eos": True, "truncate": False}
+    kept = _row_map_rows(tokenizer, texts, **knobs)
+    encoded = encode_text_rows(
+        Dataset.from_dict({"text": texts}),
+        tokenizer,
+        text_field="text",
+        num_proc=num_proc,
+        path_stem=str(tmp_path / "rows"),
+        batch_rows=9,
+        finish_batch=_with_batch_size,
+        **knobs,
+    )
+    assert len(kept) % 9 not in (0, len(kept)), "the kept rows must leave a remainder batch"
+    assert encoded["batch_size"] == [9] * (len(kept) - len(kept) % 9) + [len(kept) % 9] * (len(kept) % 9)
+    assert encoded["input_ids"] == kept["input_ids"]
+
+
+@pytest.mark.parametrize(
+    ("texts", "append_eos"), [(["the dog", "the fox"], False), (["", None], True)], ids=["no_eos", "no_text"]
+)
+def test_batches_are_refused_where_the_kept_rows_are_not_known_up_front(tmp_path, texts, append_eos) -> None:
+    with pytest.raises(ValueError, match="need an EOS on every row and a non-empty text"):
+        encode_text_rows(
+            Dataset.from_dict({"text": texts}),
+            build_word_level_tokenizer(),
+            text_field="text",
+            max_length=16,
+            append_eos=append_eos,
+            truncate=False,
+            num_proc=2,
+            path_stem=str(tmp_path / "rows"),
+            batch_rows=4,
+            finish_batch=_with_batch_size,
+        )
+
+
+def test_the_rows_keep_the_inputs_info_as_a_maps_do(tmp_path) -> None:
+    dataset = Dataset.from_dict({"text": ["the dog", "the fox"]})
+    dataset.info.description = "two texts"
+    encoded = encode_text_rows(
+        dataset,
+        build_word_level_tokenizer(),
+        text_field="text",
+        max_length=16,
+        append_eos=True,
+        truncate=True,
+        num_proc=1,
+        path_stem=str(tmp_path / "rows"),
+    )
+    mapped = dataset.map(lambda row: {"input_ids": [1], "attention_mask": [1]}, remove_columns=["text"])
+    assert encoded.info.description == "two texts"
+    assert encoded.info.features == encoded.features
+    assert encoded.split == mapped.split
 
 
 def test_only_rejected_rows_leave_an_empty_typed_dataset(tmp_path) -> None:

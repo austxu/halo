@@ -64,17 +64,16 @@ def _cut_blockers(backend: Tokenizer, delimiter: str) -> set[str] | None:
     """The characters some vocabulary token holds right before ``delimiter``: a cut between such a character and the
     delimiter could split a merge. None when a token holds the unknown or a byte-fallback token there, since the
     character before such a cut is then not the one the text shows."""
-    model = backend.model
+    unknown = backend.model.unk_token
     blockers = set()
     for token in backend.get_vocab():
-        at = token.find(delimiter, 1)
-        while at > 0:
-            if token[at - 1] != delimiter:
-                head = token[:at]
-                if head.endswith(model.unk_token) or _BYTE_TOKEN_END.search(head):
+        if delimiter not in token:
+            continue
+        for at in range(1, len(token)):
+            if token[at] == delimiter and token[at - 1] != delimiter:
+                if token.endswith(unknown, 0, at) or _BYTE_TOKEN_END.search(token, 0, at):
                     return None
                 blockers.add(token[at - 1])
-            at = token.find(delimiter, at + 1)
     return blockers
 
 

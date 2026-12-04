@@ -1,9 +1,10 @@
-"""Arrow tables built by forked workers and read back in order: the workers share one counter of run indices, each
-appends the table of every run it takes to its own Arrow file, and the parent memory-maps the tables in run order."""
+"""Arrow tables built by forked workers and read back in order: the workers share one counter into the schedule of
+runs, each appends the table of every run it takes to its own Arrow file, and the parent memory-maps the tables in run
+order."""
 
 import multiprocessing
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from multiprocessing.connection import Connection
 from multiprocessing.sharedctypes import Synchronized
 
@@ -18,7 +19,11 @@ def supports_forked_tables() -> bool:
 
 
 def _write_runs(
-    build_table: Callable[[int], pa.Table], runs: int, next_run: Synchronized, path: str, report: Connection
+    build_table: Callable[[int], pa.Table],
+    schedule: Sequence[int],
+    next_run: Synchronized,
+    path: str,
+    report: Connection,
 ) -> None:
     """A worker: sends ``(written, failure)``, the ``(run, rows)`` pairs in file order and a traceback or None."""
     written: list[tuple[int, int]] = []
@@ -28,10 +33,11 @@ def _write_runs(
             writer = None
             while True:
                 with next_run.get_lock():
-                    run = next_run.value
+                    taken = next_run.value
                     next_run.value += 1
-                if run >= runs:
+                if taken >= len(schedule):
                     break
+                run = schedule[taken]
                 table = build_table(run).combine_chunks()
                 writer = writer or pa.ipc.new_stream(sink, table.schema)
                 writer.write_table(table)
@@ -62,12 +68,20 @@ def _ordered_table(paths: list[str], written: list[list[tuple[int, int]]], runs:
     return concat_tables(filled) if filled else files[0].slice(0, 0)
 
 
-def build_tables_in_forks(build_table: Callable[[int], pa.Table], runs: int, num_proc: int, path_stem: str) -> Dataset:
+def build_tables_in_forks(
+    build_table: Callable[[int], pa.Table],
+    runs: int,
+    num_proc: int,
+    path_stem: str,
+    costs: Sequence[float] | None = None,
+) -> Dataset:
     """``build_table(run)`` for every run in ``range(runs)``, built by ``num_proc`` forked workers and returned as one
     dataset in run order, memory-mapped from ``<path_stem>-<worker>.arrow``. Every table shares one schema; a run may
-    hold no row. A worker's exception raises here as a ``RuntimeError`` carrying its traceback."""
+    hold no row. With ``costs`` (one per run) the costliest runs are taken first, so the workers end closer together.
+    A worker's exception raises here as a ``RuntimeError`` carrying its traceback."""
     if runs < 1:
         raise ValueError("build_tables_in_forks needs at least one run: an output with no table has no schema")
+    schedule = range(runs) if costs is None else sorted(range(runs), key=costs.__getitem__, reverse=True)
     context = multiprocessing.get_context("fork")
     next_run = context.Value("q", 0)
     paths = [f"{path_stem}-{worker:05d}.arrow" for worker in range(max(1, min(num_proc, runs)))]
@@ -75,7 +89,7 @@ def build_tables_in_forks(build_table: Callable[[int], pa.Table], runs: int, num
     try:
         for path in paths:
             receive, send = context.Pipe(duplex=False)
-            process = context.Process(target=_write_runs, args=(build_table, runs, next_run, path, send))
+            process = context.Process(target=_write_runs, args=(build_table, schedule, next_run, path, send))
             process.start()
             send.close()
             workers.append((process, receive))

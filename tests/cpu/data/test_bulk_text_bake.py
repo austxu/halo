@@ -11,7 +11,7 @@ from datasets import Dataset, load_from_disk
 from halo.data.pipeline import coordinated_map
 from halo.data.pipeline.coordinated_map import scratch_dataset_maps
 from halo.data.pipeline.forked_tables import supports_forked_tables
-from halo.data.preprocessed import tokenization
+from halo.data.preprocessed import preparation, tokenization
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.preparation import preprocess_dataset
 from halo.data.preprocessed.tokenization import tokenize_dataset
@@ -43,7 +43,7 @@ def _bake(tmp_path, name: str, tokenizer, config: PreprocessingConfig) -> tuple[
     with scratch_dataset_maps(str(tmp_path / f"{name}-scratch")):
         preprocess_dataset(_corpus(), tokenizer, config, output_dir)
     with open(os.path.join(output_dir, METADATA_FILE)) as stamp:
-        return load_from_disk(output_dir)["train"], json.load(stamp)
+        return load_from_disk(output_dir)["train"], {**json.load(stamp), "created_at": None}
 
 
 @pytest.mark.parametrize("name", _TOKENIZERS)
@@ -67,7 +67,29 @@ def test_the_artifact_is_the_row_maps(tmp_path, monkeypatch, name, knobs) -> Non
     assert bulk.features == mapped.features, f"{bulk.features} != {mapped.features}"
     assert bulk.data.schema.types == mapped.data.schema.types, "stored at another width"
     assert bulk.to_list() == mapped.to_list()
+    assert bulk.format == mapped.format
+    assert bulk.info == mapped.info
     assert bulk_stamp == mapped_stamp
+
+
+def test_a_packed_bake_with_an_eos_packs_in_the_encoding_workers(tmp_path, monkeypatch) -> None:
+    """One pass where every kept row is known up front; the pack of its own wherever a row may come out empty."""
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    packs = []
+    monkeypatch.setattr(preparation, "coordinated_pack", lambda rows, **kwargs: packs.append(kwargs) or rows)
+    tokenizer = build_word_level_tokenizer()
+    for append_eos in (True, False):
+        config = PreprocessingConfig(
+            model_name_or_path="fake/model",
+            mode="text",
+            num_proc=2,
+            max_length=64,
+            pack_sequences=True,
+            append_eos=append_eos,
+        )
+        with scratch_dataset_maps(str(tmp_path / f"scratch-{append_eos}")):
+            preprocess_dataset(_corpus(), tokenizer, config)
+        assert len(packs) == (0 if append_eos else 1), f"append_eos={append_eos}"
 
 
 def test_the_bulk_encoder_runs_only_inside_a_scratch_block(tmp_path, monkeypatch) -> None:

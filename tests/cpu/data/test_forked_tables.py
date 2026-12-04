@@ -26,6 +26,16 @@ def test_rows_come_back_in_run_order(tmp_path, num_proc) -> None:
     assert len(os.listdir(tmp_path)) == num_proc, "one file per worker"
 
 
+def test_the_costliest_runs_are_taken_first(tmp_path) -> None:
+    """One worker writes its runs in the order it took them; the dataset still reads in run order."""
+    costs = [3.0, 9.0, 1.0, 7.0, 5.0]
+    built = build_tables_in_forks(lambda run: pa.table({"run": [run, run]}), 5, 1, str(tmp_path / "rows"), costs)
+    with pa.OSFile(str(tmp_path / "rows-00000.arrow")) as source:
+        taken = pa.ipc.open_stream(source).read_all().column("run").to_pylist()
+    assert taken == [1, 1, 3, 3, 4, 4, 0, 0, 2, 2]
+    assert built["run"] == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
+
+
 def test_runs_without_rows_keep_the_schema(tmp_path) -> None:
     built = build_tables_in_forks(lambda run: _run_table(0), 5, 2, str(tmp_path / "rows"))
     assert len(built) == 0

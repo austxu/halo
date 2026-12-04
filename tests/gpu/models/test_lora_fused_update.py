@@ -97,7 +97,7 @@ def _layer(in_features: int, out_features: int, dtype: torch.dtype, dropout: flo
         nn.Linear(in_features, out_features, bias=False), "default", config=config, r=RANK, lora_alpha=ALPHA
     )
     with torch.no_grad():
-        layer.base_layer.weight.normal_(std=0.02)
+        layer.base_layer.weight.normal_(std=0.02).requires_grad_(False)
         layer.lora_B["default"].weight.normal_(std=0.02)
     return layer.cuda().to(dtype)
 
@@ -159,7 +159,9 @@ def test_one_node_draws_the_mask_of_the_stock_dropout():
     """Bit for bit at the run's dtype, where a second draw or another generator call would move every later mask."""
     layer, x = _layer(832, 512, torch.bfloat16, 0.05), _input((2, 130), 832, torch.bfloat16)
     low_ranks = []
-    handle = layer.lora_A["default"].register_forward_hook(lambda *_, output: low_ranks.append(output.detach()))
+    handle = layer.lora_A["default"].register_forward_hook(
+        lambda module, args, output: low_ranks.append(output.detach())
+    )
     torch.manual_seed(7)
     with knob("0", INPUT_GRADIENT_KNOB):
         layer(x)
@@ -274,16 +276,22 @@ def test_a_replayed_update_matches_the_recomputed_one(reentrant):
 def run(ctx) -> dict:
     patch_lora_linear_forward()
     checks: dict[str, bool] = {}
-    for dtype in FLOORS:
-        record_check(checks, f"matches_fp64[{dtype}]", lambda: test_fused_matches_fp64_no_worse_than_peft(dtype))
-    record_check(checks, "bf16_autocast", test_bf16_weights_under_bf16_autocast_are_fused)
-    record_check(checks, "fp32_under_bf16_autocast", test_fp32_weights_under_bf16_autocast_run_pefts_forward)
-    record_check(checks, "wrong_scaling", test_a_wrong_scaling_fails_the_comparison)
-    record_check(checks, "one_node_mask", test_one_node_draws_the_mask_of_the_stock_dropout)
 
     def in_form(form, test, *args):
         with knob(form, INPUT_GRADIENT_KNOB):
             test(*args)
+
+    for form in ("1", "0"):
+        for dtype in FLOORS:
+            record_check(
+                checks,
+                f"matches_fp64[{dtype},one_node={form}]",
+                lambda: in_form(form, test_fused_matches_fp64_no_worse_than_peft, dtype),
+            )
+    record_check(checks, "bf16_autocast", test_bf16_weights_under_bf16_autocast_are_fused)
+    record_check(checks, "fp32_under_bf16_autocast", test_fp32_weights_under_bf16_autocast_run_pefts_forward)
+    record_check(checks, "wrong_scaling", test_a_wrong_scaling_fails_the_comparison)
+    record_check(checks, "one_node_mask", test_one_node_draws_the_mask_of_the_stock_dropout)
 
     for form in ("1", "0"):
         for reentrant in (None, True, False):

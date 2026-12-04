@@ -200,7 +200,7 @@ def test_a_planned_step_is_the_plain_step_with_less_recomputed(monkeypatch, reen
     runs = dict.fromkeys(range(len(layers)), 0)
     for index, layer in enumerate(layers):
         next(layer.children()).register_forward_hook(lambda *_, index=index: runs.__setitem__(index, runs[index] + 1))
-    # Products with a transposed frozen weight: the replayed forward GEMMs, which the stock forward runs as F.linear.
+    # Products with a transposed frozen weight: one per forward of an adapted projection that multiplies.
     multiplies = []
     matmul = torch.Tensor.__matmul__
 
@@ -212,7 +212,8 @@ def test_a_planned_step_is_the_plain_step_with_less_recomputed(monkeypatch, reen
     monkeypatch.setattr(torch.Tensor, "__matmul__", counted)
 
     plain_loss, plain = _loss_and_grads(model, batch)
-    assert set(runs.values()) == {2} and not multiplies
+    adapted = sum(isinstance(m, LoraLinear) for layer in layers for m in layer.modules())
+    assert set(runs.values()) == {2} and len(multiplies) == 2 * adapted
 
     plan = RecomputePlan(lambda device, restart_peak: DeviceMemory(0, 0, 1 << 40, 1 << 40))
     monkeypatch.setattr(gradient_checkpointing, "recompute_plan", plan)
@@ -225,9 +226,10 @@ def test_a_planned_step_is_the_plain_step_with_less_recomputed(monkeypatch, reen
         assert plan.kept_layers == kept
         expected_runs = [2] * (len(layers) - kept) + [1] * kept
         assert [runs[index] for index in range(len(layers))] == expected_runs, f"kept {kept}: {runs}"
-        replayed = sum(isinstance(m, LoraLinear) for layer in layers[: len(layers) - kept] for m in layer.modules())
-        # One product per replayed GEMM in the step: a recompute that multiplied again would double it.
-        assert len(multiplies) == (replayed if kept else 0), f"kept {kept}: {len(multiplies)} for {replayed} GEMMs"
+        # The measured step multiplies in both passes. After it every projection multiplies once, replayed or in a
+        # kept layer: a recompute that multiplied again would add to it.
+        expected = adapted if kept else 2 * adapted
+        assert len(multiplies) == expected, f"kept {kept}: {len(multiplies)} products for {adapted} projections"
         assert loss == pytest.approx(plain_loss, rel=1e-5)
         assert grads.keys() == plain.keys() and any("lora_A" in name for name in grads)
         assert max(fro_rel_err(grads[name], grad) for name, grad in plain.items() if grad.norm() > 0) < 1e-5

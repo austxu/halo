@@ -86,9 +86,7 @@ def test_the_knob_is_on_by_default_and_read_per_call(monkeypatch):
 @pytest.mark.parametrize("bias", [True, False], ids=["bias", "no_bias"])
 @pytest.mark.parametrize("dropout", [0.0, 0.3], ids=["no_dropout", "dropout"])
 @pytest.mark.parametrize("alpha", [8, 5], ids=["scaling_2", "scaling_1.25"])
-@pytest.mark.parametrize("input_gradient", ["1", "0"], ids=["one_node", "addmm"])
-def test_the_fused_forward_matches_pefts(monkeypatch, lead, bias, dropout, alpha, input_gradient):
-    monkeypatch.setenv(INPUT_GRADIENT_KNOB, input_gradient)
+def test_the_fused_forward_matches_pefts(lead, bias, dropout, alpha):
     layer = _layer(nn.Linear(IN, OUT, bias=bias), alpha=alpha, lora_dropout=dropout)
     x = _input(*lead)
     assert fusable_adapters(layer, x, (), {}) == ["default"]
@@ -121,39 +119,66 @@ def test_in_the_run_dtype_the_fused_forward_is_as_close_to_fp64_as_pefts(dtype):
         assert fro_rel_err(fused, exact) <= 1.5 * fro_rel_err(stock, exact) + 1e-7
 
 
+def _frozen_base_layer(dropout: float) -> LoraLinear:
+    layer = _layer(nn.Linear(IN, OUT, bias=False), lora_dropout=dropout)
+    layer.base_layer.weight.requires_grad_(False)
+    return layer
+
+
+def _node(out: torch.Tensor) -> str:
+    return type(out.grad_fn.next_functions[0][0]).__name__
+
+
+def _adapter_grads(forward, layer: LoraLinear, x: torch.Tensor, weights: tuple[str, ...] = ("lora_A", "lora_B")):
+    torch.manual_seed(2)
+    x = x.detach().clone().requires_grad_()
+    out = forward(layer, x)
+    return out, torch.autograd.grad(out.pow(3).sum(), (x, *(getattr(layer, w)["default"].weight for w in weights)))
+
+
+def _assert_matches_pefts(layer: LoraLinear, x: torch.Tensor, weights: tuple[str, ...] = ("lora_A", "lora_B")):
+    stock_out, stock_grads = _adapter_grads(_pefts, layer, x, weights)
+    out, grads = _adapter_grads(lambda module, t: module(t), layer, x, weights)
+    torch.testing.assert_close(out, stock_out, rtol=1e-12, atol=1e-12)
+    for grad, stock_grad in zip(grads, stock_grads, strict=True):
+        torch.testing.assert_close(grad, stock_grad, rtol=1e-12, atol=1e-12)
+
+
 @pytest.mark.parametrize("dropout", [0.0, 0.3, 1.0])
 def test_one_node_gives_the_input_a_single_gradient(monkeypatch, dropout):
-    """Without a base bias and with one adapter. The other knob value leaves autograd the sum of two."""
-    layer, x = _layer(nn.Linear(IN, OUT, bias=False), lora_dropout=dropout), _input(2, 5).requires_grad_()
-    assert _input_gradient_adds(layer(x), x) == 0
-    assert type(layer(x).grad_fn.next_functions[0][0]).__name__ == "_AdaptedProductBackward"
-    stock_out, stock_grads = _value_and_grads(_pefts, layer, x)
-    fused_out, fused_grads = _value_and_grads(lambda module, t: module(t), layer, x)
-    torch.testing.assert_close(fused_out, stock_out, rtol=1e-12, atol=1e-12)
-    for fused_grad, stock_grad in zip(fused_grads, stock_grads, strict=True):
-        torch.testing.assert_close(fused_grad, stock_grad, rtol=1e-12, atol=1e-12)
+    """With one adapter on a frozen base without a bias. The other knob value leaves autograd the sum of two."""
+    layer, x = _frozen_base_layer(dropout), _input(2, 5).requires_grad_()
+    out = layer(x)
+    assert _node(out) == "_AdaptedProductBackward" and _input_gradient_adds(out, x) == 0
+    _assert_matches_pefts(layer, x)
     monkeypatch.setenv(INPUT_GRADIENT_KNOB, "0")
-    assert _input_gradient_adds(layer(x), x) == 1
+    out = layer(x)
+    assert _node(out) == "AddmmBackward0" and _input_gradient_adds(out, x) == 1
+    _assert_matches_pefts(layer, x)
+
+
+def test_one_node_without_its_mask_fails_the_comparison(monkeypatch):
+    backward = torch.ops.aten.native_dropout_backward
+    monkeypatch.setattr(torch.ops.aten, "native_dropout_backward", lambda grad, mask, scale: grad * scale)
+    with pytest.raises(AssertionError):
+        _assert_matches_pefts(_frozen_base_layer(0.3), _input(2, 5))
+    monkeypatch.setattr(torch.ops.aten, "native_dropout_backward", backward)
+    _assert_matches_pefts(_frozen_base_layer(0.3), _input(2, 5))
 
 
 def test_one_node_in_eval_mode_draws_nothing():
-    layer, x = _layer(nn.Linear(IN, OUT, bias=False), lora_dropout=0.3).eval(), _input(2, 5).requires_grad_()
+    layer, x = _frozen_base_layer(0.3).eval(), _input(2, 5).requires_grad_()
     state = torch.get_rng_state()
     out = layer(x)
-    assert torch.equal(torch.get_rng_state(), state)
-    assert type(out.grad_fn.next_functions[0][0]).__name__ == "_AdaptedProductBackward"
-    torch.testing.assert_close(out, _pefts(layer, x), rtol=1e-12, atol=1e-12)
+    assert torch.equal(torch.get_rng_state(), state) and _node(out) == "_AdaptedProductBackward"
+    _assert_matches_pefts(layer, x)
 
 
 def test_one_node_with_a_frozen_adapter_weight_returns_no_gradient_for_it():
-    layer, x = _layer(nn.Linear(IN, OUT, bias=False), lora_dropout=0.3), _input(2, 5).requires_grad_()
+    layer = _frozen_base_layer(0.3)
     layer.lora_A["default"].weight.requires_grad_(False)
-    torch.manual_seed(2)
-    grads = torch.autograd.grad(layer(x).pow(3).sum(), (x, layer.lora_B["default"].weight))
-    torch.manual_seed(2)
-    stock = torch.autograd.grad(_pefts(layer, x).pow(3).sum(), (x, layer.lora_B["default"].weight))
-    for grad, stock_grad in zip(grads, stock, strict=True):
-        torch.testing.assert_close(grad, stock_grad, rtol=1e-12, atol=1e-12)
+    assert _node(layer(_input(2, 5).requires_grad_())) == "_AdaptedProductBackward"
+    _assert_matches_pefts(layer, _input(2, 5), weights=("lora_B",))
 
 
 class _Scaled(nn.Dropout):
@@ -163,14 +188,12 @@ class _Scaled(nn.Dropout):
 @pytest.mark.parametrize("case", ["base-bias", "trainable-base", "dropout-subclass", "knob-off"])
 def test_a_layer_one_node_does_not_take_keeps_the_addmm_form(monkeypatch, case):
     layer = _layer(nn.Linear(IN, OUT, bias=case == "base-bias"), lora_dropout=0.3)
-    if case == "trainable-base":
-        layer.base_layer.weight.requires_grad_(True)
-    elif case == "dropout-subclass":
+    layer.base_layer.weight.requires_grad_(case == "trainable-base")
+    if case == "dropout-subclass":
         layer.lora_dropout["default"] = _Scaled(0.3)
     elif case == "knob-off":
         monkeypatch.setenv(INPUT_GRADIENT_KNOB, "0")
-    x = _input(2, 5).requires_grad_()
-    assert type(layer(x).grad_fn.next_functions[0][0]).__name__ == "AddmmBackward0"
+    assert _node(layer(_input(2, 5).requires_grad_())) == "AddmmBackward0"
 
 
 def test_every_active_adapter_is_accumulated():

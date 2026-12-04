@@ -140,7 +140,7 @@ def test_a_scratch_pack_writes_the_cached_packs_rows(documents, tmp_path, strate
     staging = tmp_path / "staging"
     with scratch_dataset_maps(str(staging)):
         packed = coordinated_pack(documents, _SEQ_LENGTH, strategy, num_proc=num_proc)
-        assert len(os.listdir(staging)) == num_proc, "one file per worker in the staging dir"
+        assert len(os.listdir(staging)) == num_proc + 1, "the staging dir holds a file per worker and the rows"
         assert _rows(packed) == _rows(cached), f"{strategy} at num_proc={num_proc} packed other rows than the map"
         assert packed.features == cached.features, f"{packed.features} != {cached.features}"
         assert packed.format == cached.format

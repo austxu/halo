@@ -2,13 +2,13 @@
 
 import logging
 import random
+import sys
 from contextlib import contextmanager
 
 import pandas as pd
 import torch
 import torch.distributed as dist
 import wandb
-from clearml import Task
 from datasets import Dataset
 from tabulate import tabulate
 from torch.distributed.tensor import DTensor
@@ -220,8 +220,9 @@ class GenerateExamplesCallback(TrainerCallback):
         return record
 
     def _log_results(self, df: pd.DataFrame, state: TrainerState):
+        # A run reporting to ClearML has imported it for its task; no other launch pays for that import.
         if self.logger_backend == "clearml":
-            task = Task.current_task()
+            task = sys.modules["clearml"].Task.current_task()
             if task:
                 task_logger = task.get_logger()
                 task_logger.report_table(

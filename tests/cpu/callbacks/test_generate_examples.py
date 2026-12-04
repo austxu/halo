@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 
 import logging
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -345,6 +347,26 @@ def test_pretty_print_dataframe_truncates_long_prompt(caplog):
     assert "..." + "x" * _MAX_PRINTED_PROMPT_CHARS in table, table
     assert "y" not in table, "the truncated head must not reach the table"
     assert df.loc[0, "Prompt"] == long_prompt  # works on a copy
+
+
+def test_a_clearml_run_gets_the_table_on_its_task(monkeypatch) -> None:
+    """The callback reads ClearML from the modules the run's reporting integration loaded."""
+    reports = []
+    task = SimpleNamespace(
+        get_logger=lambda: SimpleNamespace(report_table=lambda *args, **kwargs: reports.append((args, kwargs)))
+    )
+    monkeypatch.setitem(sys.modules, "clearml", SimpleNamespace(Task=SimpleNamespace(current_task=lambda: task)))
+    callback = GenerateExamplesCallback(_generation_dataset(), _Tokenizer(), num_examples=1, logger_backend="clearml")
+    table = pd.DataFrame([{"Prompt": "p", "Completion": "c"}])
+    callback._log_results(table, SimpleNamespace(global_step=7))
+    assert reports == [(("Generated Text Samples", "DataFrame"), {"iteration": 7, "table_plot": table})]
+
+
+def test_the_callback_module_leaves_clearml_unimported() -> None:
+    """A launch that reports elsewhere must not pay for ClearML's import."""
+    probe = "import sys; import halo.callbacks.generate_examples; print('clearml' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True).stdout
+    assert out.strip().splitlines()[-1] == "False"
 
 
 if __name__ == "__main__":

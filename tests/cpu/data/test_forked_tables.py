@@ -3,6 +3,7 @@
 worker built them, and a worker that raises or dies fails the call."""
 
 import os
+import time
 
 import pyarrow as pa
 import pytest
@@ -24,6 +25,20 @@ def test_rows_come_back_in_run_order(tmp_path, num_proc) -> None:
     expected = [(run, place) for run in range(41) for place in range(run % 4)]
     assert list(zip(built["run"], built["place"], strict=True)) == expected
     assert len(os.listdir(tmp_path)) == num_proc, "one file per worker"
+
+
+def _worker_table(run: int) -> pa.Table:
+    time.sleep(0.05)
+    return pa.table({"worker": [os.getpid()], "forked_by": [os.getppid()]})
+
+
+def test_the_workers_fork_one_another(tmp_path) -> None:
+    """Eight workers are three forks deep: only the first is this process's child, and four of them fork none."""
+    built = build_tables_in_forks(_worker_table, 64, 8, str(tmp_path / "rows"))
+    forked_by = dict(zip(built["worker"], built["forked_by"], strict=True))
+    assert len(forked_by) == 8
+    assert list(forked_by.values()).count(os.getpid()) == 1
+    assert len(set(forked_by.values()) - {os.getpid()}) == 4
 
 
 def test_the_costliest_runs_are_taken_first(tmp_path) -> None:
@@ -60,7 +75,7 @@ def _die_on_three(run: int) -> pa.Table:
 
 
 def test_a_dead_worker_raises(tmp_path) -> None:
-    with pytest.raises(RuntimeError, match="exited with code 9"):
+    with pytest.raises(RuntimeError, match="worker . exited before it reported"):
         build_tables_in_forks(_die_on_three, 20, 4, str(tmp_path / "rows"))
 
 

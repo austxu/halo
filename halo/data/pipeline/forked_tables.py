@@ -1,6 +1,6 @@
 """Arrow tables built by forked workers and read back in order: the workers share one counter into the schedule of
 runs, each appends the table of every run it takes to its own Arrow file, and the parent memory-maps the tables in run
-order."""
+order. The workers fork one another, so the last of them starts after a few forks, not one per worker."""
 
 import multiprocessing
 import traceback
@@ -49,6 +49,32 @@ def _write_runs(
     report.send((written, failure))
 
 
+def _branch_out(
+    build_table: Callable[[int], pa.Table],
+    schedule: Sequence[int],
+    next_run: Synchronized,
+    paths: Sequence[str],
+    reports: Sequence[Connection],
+    first: int,
+    last: int,
+) -> None:
+    """Worker ``first``, once it has forked a branch for the later half of workers ``first`` to ``last`` until it
+    stands alone: sixteen workers are then four forks deep, where a fork of a large parent is the slow step."""
+    context = multiprocessing.get_context("fork")
+    branches = []
+    while last - first > 1:
+        middle = (first + last + 1) // 2
+        branch = context.Process(
+            target=_branch_out, args=(build_table, schedule, next_run, paths, reports, middle, last)
+        )
+        branch.start()
+        branches.append(branch)
+        last = middle
+    _write_runs(build_table, schedule, next_run, paths[first], reports[first])
+    for branch in branches:
+        branch.join()
+
+
 def _ordered_table(paths: list[str], written: list[list[tuple[int, int]]], runs: int) -> Table:
     """The rows of every run in run order, as slices of the workers' memory-mapped files."""
     slices: list[Table | None] = [None] * runs
@@ -78,35 +104,32 @@ def build_tables_in_forks(
     """``build_table(run)`` for every run in ``range(runs)``, built by ``num_proc`` forked workers and returned as one
     dataset in run order, memory-mapped from ``<path_stem>-<worker>.arrow``. Every table shares one schema; a run may
     hold no row. With ``costs`` (one per run) the costliest runs are taken first, so the workers end closer together.
-    A worker's exception raises here as a ``RuntimeError`` carrying its traceback."""
+    A worker's exception raises here as a ``RuntimeError`` carrying its traceback, once the other workers have ended
+    the run each was building."""
     if runs < 1:
         raise ValueError("build_tables_in_forks needs at least one run: an output with no table has no schema")
     schedule = range(runs) if costs is None else sorted(range(runs), key=costs.__getitem__, reverse=True)
     context = multiprocessing.get_context("fork")
     next_run = context.Value("q", 0)
     paths = [f"{path_stem}-{worker:05d}.arrow" for worker in range(max(1, min(num_proc, runs)))]
-    workers = []
+    receivers, senders = zip(*(context.Pipe(duplex=False) for _ in paths), strict=True)
+    root = context.Process(target=_branch_out, args=(build_table, schedule, next_run, paths, senders, 0, len(paths)))
     try:
-        for path in paths:
-            receive, send = context.Pipe(duplex=False)
-            process = context.Process(target=_write_runs, args=(build_table, schedule, next_run, path, send))
-            process.start()
+        root.start()
+        for send in senders:
             send.close()
-            workers.append((process, receive))
         written = []
-        for process, receive in workers:
+        for worker, receive in enumerate(receivers):
             try:
                 pairs, failure = receive.recv()
             except EOFError:
-                process.join()
-                pairs, failure = [], f"the worker exited with code {process.exitcode} before it reported"
+                failure = f"worker {worker} exited before it reported"
             if failure is not None:
                 raise RuntimeError(f"A forked table worker failed:\n{failure}")
             written.append(pairs)
-            process.join()
     finally:
-        for process, _ in workers:
-            if process.is_alive():
-                process.terminate()
-            process.join()
+        # A worker left running by a failure takes no further run, and ends with the one it is building.
+        with next_run.get_lock():
+            next_run.value = len(schedule)
+        root.join()
     return Dataset(_ordered_table(paths, written, runs))

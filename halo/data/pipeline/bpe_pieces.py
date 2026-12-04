@@ -68,13 +68,13 @@ def _cut_blockers(vocabulary: dict[str, int], unknown: str, delimiter: str) -> s
     the character before such a cut is then not the one the text shows."""
     blockers = set()
     for token in vocabulary:
-        if delimiter not in token:
-            continue
-        for at in range(1, len(token)):
-            if token[at] == delimiter and token[at - 1] != delimiter:
+        at = token.find(delimiter, 1)
+        while at > 0:
+            if token[at - 1] != delimiter:
                 if token.endswith(unknown, 0, at) or _BYTE_TOKEN_END.search(token, 0, at):
                     return None
                 blockers.add(token[at - 1])
+            at = token.find(delimiter, at + 1)
     return blockers
 
 

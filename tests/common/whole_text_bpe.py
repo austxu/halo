@@ -14,6 +14,7 @@ CORPUS = [
     "the the the quick quick dog dog fox fox over over",
     "日本語 の テキスト と the dog",
     "numbers 12345 and 67890, then 12345 again",
+    "wide  gaps  between  the  words  and   wider   ones",
 ] * 8
 
 # Texts a row map sees: rejected ones, runs of spaces, markup that crosses a space, scripts off the vocabulary, the

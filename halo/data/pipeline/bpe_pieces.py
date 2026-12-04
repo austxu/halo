@@ -23,14 +23,18 @@ _ID_CODE = TOKEN_ID_DTYPE.char
 @dataclass(frozen=True)
 class PieceSplit:
     """How a tokenizer's texts cut into pieces its BPE model encodes independently: the literal replacement that is
-    its whole normalizer, the patterns matching one piece, and the pattern of a text that needs the careful one."""
+    its whole normalizer, the delimiter a piece starts with, the patterns matching one piece of a normalized text, and
+    the pattern of a text that needs the careful one. A raw text holding none of ``split_traps`` cuts at every space
+    with no pattern at all; None where spaces are not the only delimiters."""
 
     replaced: str | None
     replacement: str | None
+    delimiter: str
     pieces: re.Pattern
     careful_pieces: re.Pattern
     needs_care: re.Pattern | None
     added_tokens: re.Pattern | None
+    split_traps: tuple[str, ...] | None
 
     def normalize(self, text: str) -> str:
         return text if self.replaced is None else text.replace(self.replaced, self.replacement)
@@ -104,14 +108,33 @@ def find_piece_split(backend: Tokenizer) -> PieceSplit | None:
     cut, held = re.escape(delimiter), "".join(map(re.escape, sorted(blockers)))
     unit = f"(?:[^{cut}{held}]|[{held}]{cut}*)" if held else f"[^{cut}]"
     contents = sorted((re.escape(token.content) for token in added), key=len, reverse=True)
+    # A run of spaces, a delimiter the text holds itself and a blocker before a space each need the patterns.
+    traps = ("  ", *({delimiter} - {" "}), *(blocker + " " for blocker in sorted(blockers)))
     return PieceSplit(
         replaced=replaced,
         replacement=replacement,
+        delimiter=delimiter,
         pieces=re.compile(f"{cut}+[^{cut}]*|[^{cut}]+"),
         careful_pieces=re.compile(f"{cut}+{unit}*|{unit}+"),
         needs_care=re.compile(f"[{held}]{cut}") if held else None,
         added_tokens=re.compile("|".join(contents)) if contents else None,
+        split_traps=traps if replaced in (None, " ") else None,
     )
+
+
+class _PieceIds(dict):
+    """The ids of ``prefix + piece`` as ``TOKEN_ID_DTYPE`` bytes, taken from the BPE model the first time a piece is
+    looked up."""
+
+    def __init__(self, model: BPE, prefix: str) -> None:
+        super().__init__()
+        self._tokenize = model.tokenize
+        self._prefix = prefix
+
+    def __missing__(self, piece: str) -> bytes:
+        ids = array(_ID_CODE, [token.id for token in self._tokenize(self._prefix + piece)]).tobytes()
+        self[piece] = ids
+        return ids
 
 
 class PieceEncoder:
@@ -121,43 +144,48 @@ class PieceEncoder:
     def __init__(self, backend: Tokenizer, split: PieceSplit) -> None:
         self._backend = backend
         self._split = split
-        self._memo: dict[str, bytes] = {}  # a piece's ids as TOKEN_ID_DTYPE bytes
+        # Keyed by the piece, and by the word a piece holds after its one delimiter.
+        self._pieces = _PieceIds(backend.model, "")
+        self._words = _PieceIds(backend.model, split.delimiter)
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, np.ndarray]:
         """The ids of every text end to end, and each text's count."""
-        pieces = [self._cut(text) for text in texts]
-        model, memo = self._backend.model, self._memo
-        for piece in set().union(*(cut for cut in pieces if cut is not None)) - memo.keys():
-            memo[piece] = array(_ID_CODE, [token.id for token in model.tokenize(piece)]).tobytes()
-        rows = [
-            self._encode_whole(text) if cut is None else b"".join(map(memo.__getitem__, cut))
-            for text, cut in zip(texts, pieces, strict=True)
-        ]
-        self._verify_first(texts, pieces, rows)
-        if len(memo) > _MEMO_PIECES:
-            memo.clear()
+        added = self._split.added_tokens
+        rows, checked = [], False
+        for text in texts:
+            if added is not None and added.search(text):
+                rows.append(self._encode_whole(text))
+                continue
+            rows.append(self._encode_pieces(text))
+            if not checked:
+                self._verify(text, rows[-1])
+                checked = True
+        for memo in (self._pieces, self._words):
+            if len(memo) > _MEMO_PIECES:
+                memo.clear()
         lengths = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows)) // TOKEN_ID_DTYPE.itemsize
         return np.frombuffer(b"".join(rows), dtype=TOKEN_ID_DTYPE), lengths
 
-    def _cut(self, text: str) -> list[str] | None:
-        """The pieces of ``text``, None for a text an added token may match."""
+    def _encode_pieces(self, text: str) -> bytes:
         split = self._split
-        if split.added_tokens is not None and split.added_tokens.search(text):
-            return None
+        if split.split_traps is not None and not any(trap in text for trap in split.split_traps):
+            # Single spaces alone: every piece is a space and the word after it, the text's start a piece of its own.
+            start, *words = text.split(" ")
+            body = b"".join(map(self._words.__getitem__, words))
+            return self._pieces[start] + body if start else body
         normalized = split.normalize(text)
         if split.needs_care is not None and split.needs_care.search(normalized):
-            return split.careful_pieces.findall(normalized)
-        return split.pieces.findall(normalized)
+            pieces = split.careful_pieces.findall(normalized)
+        else:
+            pieces = split.pieces.findall(normalized)
+        return b"".join(map(self._pieces.__getitem__, pieces))
 
     def _encode_whole(self, text: str) -> bytes:
         return array(_ID_CODE, self._backend.encode_batch_fast([text], add_special_tokens=False)[0].ids).tobytes()
 
-    def _verify_first(self, texts: list[str], pieces: list[list[str] | None], rows: list[bytes]) -> None:
-        for text, cut, row in zip(texts, pieces, rows, strict=True):
-            if cut is not None:
-                if row != self._encode_whole(text):
-                    raise RuntimeError(
-                        "Piecewise BPE encoding disagrees with the tokenizer's own encoder on a text starting "
-                        f"{text[:80]!r}: find_piece_split accepted a tokenizer whose pieces are not independent."
-                    )
-                return
+    def _verify(self, text: str, row: bytes) -> None:
+        if row != self._encode_whole(text):
+            raise RuntimeError(
+                "Piecewise BPE encoding disagrees with the tokenizer's own encoder on a text starting "
+                f"{text[:80]!r}: find_piece_split accepted a tokenizer whose pieces are not independent."
+            )

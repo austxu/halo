@@ -261,8 +261,10 @@ def tokenize_packed_text(
         return None
     if not supports_bulk_text_encoding(tokenizer, dataset, config.text_field):
         return None
+    if dataset._indices is not None:
+        dataset = dataset.flatten_indices()
     # With an EOS on every row, the rows a text row map keeps are the non-empty texts.
-    sizes = pc.binary_length(dataset.flatten_indices().data.column(config.text_field))
+    sizes = pc.binary_length(dataset.data.column(config.text_field))
     documents = pc.sum(pc.greater(sizes, 0)).as_py() or 0
     packed = None
     if documents:

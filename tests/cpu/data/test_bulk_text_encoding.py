@@ -192,6 +192,21 @@ def test_a_wrong_split_raises_on_the_first_text() -> None:
         PieceEncoder(backend, careless).encode(["a> </b"])
 
 
+@pytest.mark.parametrize(
+    ("trap", "text"), [("  ", "the  dog"), ("▁", "fox▁ dog"), ("> ", "a> </b")], ids=["spaces", "delimiter", "blocker"]
+)
+def test_each_split_trap_keeps_a_text_off_the_plain_split(trap, text) -> None:
+    """A text holding a trap cuts by pattern; cut at every space instead, it encodes to other ids."""
+    backend = build_whole_text_bpe(merges_across_spaces=False).backend_tokenizer
+    split = find_piece_split(backend)
+    assert sorted(split.split_traps) == ["  ", "> ", "▁"]
+    whole = backend.encode(text, add_special_tokens=False).ids
+    assert PieceEncoder(backend, split).encode([text])[0].tolist() == whole
+    without = dataclasses.replace(split, split_traps=tuple(set(split.split_traps) - {trap}))
+    with pytest.raises(RuntimeError, match="Piecewise BPE encoding disagrees"):
+        PieceEncoder(backend, without).encode([text])
+
+
 def test_an_encoder_off_the_tokenizer_call_is_not_used(tmp_path, monkeypatch) -> None:
     tokenizer = build_whole_text_bpe(merges_across_spaces=False)
     careless = dataclasses.replace(find_piece_split(tokenizer.backend_tokenizer), needs_care=None)

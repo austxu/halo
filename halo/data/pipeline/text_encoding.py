@@ -5,6 +5,7 @@ Arrow. The rows are the ones the per-row text map and its rejected-row filter le
 import functools
 import itertools
 import logging
+import mmap
 import multiprocessing
 import os
 from collections.abc import Callable
@@ -120,35 +121,60 @@ def _encode_run(
 
 class _PackedBatches:
     """Batches of token rows that several runs fill, each run from whichever worker took it: a run leaves its rows
-    in a file, and the run that fills a batch last hands the whole batch to ``finish_batch``. Built before the workers
-    fork, so they share the count of runs each batch still waits for."""
+    in memory the workers share, and the run that fills a batch last hands the whole batch to ``finish_batch``. Built
+    before the workers fork, with ``slots`` ids and row counts of room; a run past that room keeps a file instead."""
 
-    def __init__(self, first_runs: np.ndarray, path_stem: str, finish_batch: Callable[[pa.Table], pa.Table]) -> None:
+    def __init__(
+        self, first_runs: np.ndarray, slots: int, path_stem: str, finish_batch: Callable[[pa.Table], pa.Table]
+    ) -> None:
+        context = multiprocessing.get_context("fork")
         self._first_runs = first_runs
         self._path_stem = path_stem
         self._finish_batch = finish_batch
-        self._waiting = multiprocessing.get_context("fork").Array("q", np.diff(first_runs).tolist())
+        self._waiting = context.Array("q", np.diff(first_runs).tolist())
+        # Anonymous, so the forked workers map the same pages and only the ones written exist.
+        self._shared = mmap.mmap(-1, max(1, slots) * TOKEN_ID_DTYPE.itemsize)
+        self._slots = slots
+        self._taken = context.Value("q", 0)
+        # Per run: where its rows start in the shared memory (-1 in a file), its ids and its rows.
+        self._spans = context.Array("q", 3 * int(first_runs[-1]), lock=False)
 
     def add(self, run: int, ids: np.ndarray, lengths: np.ndarray) -> pa.Table | None:
         """The finished batch of ``run`` when its rows were the last the batch waited for, else None."""
+        size = ids.size + lengths.size
+        with self._taken.get_lock():
+            start = self._taken.value if self._taken.value + size <= self._slots else -1
+            self._taken.value += size if start >= 0 else 0
+        if start >= 0:
+            shared = np.frombuffer(
+                self._shared, dtype=TOKEN_ID_DTYPE, count=size, offset=start * TOKEN_ID_DTYPE.itemsize
+            )
+            shared[: ids.size], shared[ids.size :] = ids, lengths
+        else:
+            np.save(self._path(run), np.concatenate((ids, lengths.astype(ids.dtype))))
+        self._spans[3 * run : 3 * run + 3] = [start, ids.size, lengths.size]
         batch = int(np.searchsorted(self._first_runs, run, side="right")) - 1
-        np.save(self._path(run, "ids"), ids)
-        np.save(self._path(run, "lengths"), lengths)
         with self._waiting.get_lock():
             self._waiting[batch] -= 1
             if self._waiting[batch]:
                 return None
-        runs = range(int(self._first_runs[batch]), int(self._first_runs[batch + 1]))
-        ids, lengths = (
-            np.concatenate([np.load(self._path(part, name)) for part in runs]) for name in ("ids", "lengths")
-        )
-        for part in runs:
-            os.remove(self._path(part, "ids"))
-            os.remove(self._path(part, "lengths"))
+        parts = [self._take(part) for part in range(int(self._first_runs[batch]), int(self._first_runs[batch + 1]))]
+        ids, lengths = (np.concatenate(column) for column in zip(*parts, strict=True))
         return self._finish_batch(_token_table(ids, lengths))
 
-    def _path(self, run: int, name: str) -> str:
-        return f"{self._path_stem}-{run}-{name}.npy"
+    def _take(self, run: int) -> tuple[np.ndarray, np.ndarray]:
+        start, ids, rows = self._spans[3 * run : 3 * run + 3]
+        if start >= 0:
+            kept = np.frombuffer(
+                self._shared, dtype=TOKEN_ID_DTYPE, count=ids + rows, offset=start * TOKEN_ID_DTYPE.itemsize
+            )
+        else:
+            kept = np.load(self._path(run))
+            os.remove(self._path(run))
+        return kept[:ids], kept[ids:]
+
+    def _path(self, run: int) -> str:
+        return f"{self._path_stem}-{run}.npy"
 
 
 def _balanced_bounds(sizes: np.ndarray, runs: int) -> np.ndarray:
@@ -232,7 +258,9 @@ def encode_text_rows(
         # few the batches are.
         batch_bounds = _batch_bounds(sizes, batch_rows)
         bounds = np.union1d(batch_bounds, bounds)
-        batches = _PackedBatches(np.searchsorted(bounds, batch_bounds), path_stem, finish_batch)
+        # A token spans a byte or more of nearly any text, and every row adds an EOS and a count.
+        slots = int(sizes.sum()) + 2 * sizes.size
+        batches = _PackedBatches(np.searchsorted(bounds, batch_bounds), slots, path_stem, finish_batch)
     logger.info(f"Encoding {len(texts)} texts in {len(bounds) - 1} runs on {num_proc} workers")
     start_runs = functools.partial(
         _start_runs,

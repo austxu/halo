@@ -15,7 +15,7 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-Five new changes and four from the first version of this submission make the one-GPU LoRA SFT of Muse Glimmer 30B
+Six new changes and four from the first version of this submission make the one-GPU LoRA SFT of Muse Glimmer 30B
 faster with the same batches. All sit behind knobs that default on, and `0` restores the base's path.
 
 New here. The frozen head and the cross-entropy run in row chunks on an original Triton kernel that folds the softcap,
@@ -30,7 +30,9 @@ the run measures on a fully checkpointed step and checks again against every ste
 text row never multiplies, wait on the host while the run trains, and the plan spends that memory; the first media row
 brings them back (`halo/models/host_weights.py`, `HALO_HOST_MEDIA_TOWERS`). The loop clips and clears gradients over
 the trainable parameters, listed once, and enters train mode once, in place of three walks of the module tree per step
-(`HALO_SFT_TRAINABLE_PARAMETER_LIST`).
+(`HALO_SFT_TRAINABLE_PARAMETER_LIST`). Each adapted layer over a frozen base is one autograd node that draws the stock
+dropout mask and accumulates the frozen weight's product into the low-rank input gradient, where autograd summed two
+planes per layer (`halo/models/lora_update.py`, `HALO_LORA_FUSED_INPUT_GRADIENT`).
 
 From the first version. The decoder's sandwich norms and its query and key norm are dispatched to Halo's existing
 grouped RMS-norm kernel, which Halo shipped for Qwen3.8-Flash-Next and which this submission reuses and did not write
@@ -39,16 +41,16 @@ AdamWBF16 steps many tensors per launch on Hopper and places its moments when it
 
 ## Result
 
-1,922.2 to 3,275.5 tokens/s/GPU, the geometric mean over the reference row's points that both sides fit: one H100,
+1,656.5 to 3,181.4 tokens/s/GPU, the geometric mean over the reference row's points that both sides fit: one H100,
 meta-models/Muse-Glimmer-30B, 25 steps, seed 42, 3 interleaved repeats per side, base and head in one job. Every check
-of the kit passed on every repeat. Peak memory differs by design: 78.0 to 74.6 GiB at the largest batches, and higher
+of the kit passed on every repeat. Peak memory differs by design: 78.0 to 74.5 GiB at the largest batches, and higher
 at batch 1, where the plan spends measured free memory up to a 4% margin of the card.
 
-- seq 1k, batch 1: 1,501.8 to 2,459.7
-- seq 1k, largest batch that fits (6): 2,044.2 to 3,508.0
-- seq 2k, batch 1: 1,989.9 to 3,523.0
-- seq 2k, largest batch that fits (3): 1,953.6 to 3,471.0
-- seq 4k, batch 1 (also its largest batch): 2,198.8 to 3,573.5
+- seq 1k, batch 1: 1,102.4 to 2,111.5
+- seq 1k, largest batch that fits (6): 1,573.5 to 3,574.9
+- seq 2k, batch 1: 1,864.8 to 3,390.5
+- seq 2k, largest batch that fits (3): 1,793.3 to 3,524.1
+- seq 4k, batch 1 (also its largest batch): 2,149.9 to 3,613.6
 - seq 8k and 16k, batch 1: fit on the head only, so not counted. 32k fits on neither side on 80 GB
 
 ## How to reproduce
@@ -65,7 +67,9 @@ Nothing beyond Halo and its pinned dependencies.
 
 ## Limits
 
-- Measured on one H100 only. The numbers are the lower of two runs of the kit on this head. Losses are equal up to rounding, not bit for bit.
+- Measured on one H100 only. The numbers are the one run of the kit on this head, and the gain moves with the
+  container more than with the last change: two runs before the tenth change gave 1,922.2 to 3,275.5 and 1,645.6 to
+  3,126.9. Losses are equal up to rounding, not bit for bit.
 - The step-1 gradient norm at the two largest-batch points differs from the base's while the run's median and the
   losses agree. The first version shows the same against this base, and the row's notes call a bf16 gradient of this
   model unstable on single rows.
@@ -78,8 +82,9 @@ Nothing beyond Halo and its pinned dependencies.
   loss's error.
 - While the run trains, the parameters sit on two devices and the host holds about 3.5 GiB more. The first media row
   moves the tower layers back with a warning. A parameter unfrozen after the first step is neither clipped nor cleared.
+  The one-node adapted layer supports no second derivative.
 - What is left: at 4k and the largest batches the GPU is busy 97% of the step and memory holds only part of the frozen
-  outputs, so the rest is recomputed. At 1k batch 1 half the step is host time.
+  outputs, so the rest is recomputed. At 1k batch 1 about a quarter of the step is host time.
 - Not run: any multi-GPU run, a Blackwell card, the 2-GPU test of the fused optimizer and any resume with the reserved
   moments on a GPU.
 - Under context parallelism the query and key norm stays on upstream's forward. The fused LoRA update leaves DoRA,

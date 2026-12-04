@@ -2,6 +2,7 @@
 """A raw-text bake through the bulk encoder and the forked pack saves the artifact the row map, the rejected-row
 filter and the map-based pack saved, and keeps their refusal of a split that lost every row."""
 
+import filecmp
 import json
 import os
 
@@ -72,6 +73,8 @@ def test_the_artifact_is_the_row_maps(tmp_path, monkeypatch, name, knobs, fused_
     assert bulk.format == mapped.format
     assert bulk.info == mapped.info
     assert bulk_stamp == mapped_stamp
+    data_files = [tmp_path / name / "train" / "data-00000-of-00001.arrow" for name in ("bulk", "mapped")]
+    assert filecmp.cmp(*data_files, shallow=False), "the file linked in is not the one a save writes"
 
 
 def test_a_packed_bake_with_an_eos_packs_in_the_encoding_workers(tmp_path, monkeypatch) -> None:

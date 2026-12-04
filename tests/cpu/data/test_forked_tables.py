@@ -1,14 +1,21 @@
 #!/usr/bin/env python
 """``build_tables_in_forks`` (:mod:`halo.data.pipeline.forked_tables`): the rows come back in run order whichever
-worker built them, and a worker that raises or dies fails the call."""
+worker built them, in the file a save of them writes, and a worker that raises or dies fails the call."""
 
+import filecmp
 import os
 import time
 
 import pyarrow as pa
 import pytest
+from datasets import Dataset
 
-from halo.data.pipeline.forked_tables import build_tables_in_forks, supports_forked_tables
+from halo.data.pipeline.forked_tables import (
+    build_tables_in_forks,
+    has_saved_rows,
+    link_saved_rows,
+    supports_forked_tables,
+)
 
 pytestmark = pytest.mark.skipif(not supports_forked_tables(), reason="the platform cannot fork")
 
@@ -24,7 +31,7 @@ def test_rows_come_back_in_run_order(tmp_path, num_proc) -> None:
     built = build_tables_in_forks(_run_table, 41, num_proc, str(tmp_path / "rows"))
     expected = [(run, place) for run in range(41) for place in range(run % 4)]
     assert list(zip(built["run"], built["place"], strict=True)) == expected
-    assert len(os.listdir(tmp_path)) == num_proc, "one file per worker"
+    assert len(os.listdir(tmp_path)) == num_proc + 1, "one file per worker and the rows in order"
 
 
 def _worker_table(run: int) -> pa.Table:
@@ -38,14 +45,38 @@ def test_every_worker_is_forked_by_the_caller(tmp_path) -> None:
     assert set(built["forked_by"]) == {os.getpid()}
 
 
-def test_the_costliest_runs_are_taken_first(tmp_path) -> None:
-    """One worker writes its runs in the order it took them; the dataset still reads in run order."""
-    costs = [3.0, 9.0, 1.0, 7.0, 5.0]
-    built = build_tables_in_forks(lambda run: pa.table({"run": [run, run]}), 5, 1, str(tmp_path / "rows"), costs)
+def test_one_worker_takes_the_runs_in_order(tmp_path) -> None:
+    build_tables_in_forks(lambda run: pa.table({"run": [run, run]}), 5, 1, str(tmp_path / "rows"))
     with pa.OSFile(str(tmp_path / "rows-00000.arrow")) as source:
         taken = pa.ipc.open_stream(source).read_all().column("run").to_pylist()
-    assert taken == [1, 1, 3, 3, 4, 4, 0, 0, 2, 2]
-    assert built["run"] == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
+    assert taken == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
+
+
+def _wide_table(run: int) -> pa.Table:
+    """Up to 899 rows, so the 1000-row batches of a save cut across the runs."""
+    rows = run * 131 % 900
+    return pa.table({"input_ids": pa.array([[run, place] for place in range(rows)], pa.list_(pa.int32()))})
+
+
+@pytest.mark.parametrize("num_proc", [1, 5])
+def test_the_rows_are_the_file_their_save_writes(tmp_path, num_proc) -> None:
+    built = build_tables_in_forks(_wide_table, 23, num_proc, str(tmp_path / "rows")).with_format("numpy")
+    assert has_saved_rows(built)
+    Dataset(pa.concat_tables([_wide_table(run) for run in range(23)])).save_to_disk(str(tmp_path / "saved"))
+    linked = str(tmp_path / "linked.arrow")
+    link_saved_rows(built, linked)
+    assert filecmp.cmp(linked, tmp_path / "saved" / "data-00000-of-00001.arrow", shallow=False)
+    assert os.path.samefile(linked, tmp_path / "rows.arrow")
+
+
+def test_changed_rows_are_no_saved_file(tmp_path, monkeypatch) -> None:
+    built = build_tables_in_forks(_wide_table, 23, 2, str(tmp_path / "rows"))
+    assert not has_saved_rows(built.select(range(1, len(built))))
+    assert not has_saved_rows(built.shuffle(seed=0))
+    assert not has_saved_rows(built.rename_column("input_ids", "ids"))
+    assert not has_saved_rows(Dataset(pa.concat_tables([_wide_table(run) for run in range(23)])))
+    monkeypatch.setattr("datasets.config.MAX_SHARD_SIZE", "64KB")
+    assert not has_saved_rows(built), "a save would cut the rows into several files"
 
 
 def test_runs_without_rows_keep_the_schema(tmp_path) -> None:

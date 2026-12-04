@@ -189,8 +189,7 @@ def encode_text_rows(
     build_run = functools.partial(
         _encode_run, texts=texts, bounds=bounds, encoder=encoder, cap=cap, eos_id=eos_id, finish_batch=finish_batch
     )
-    costs = np.add.reduceat(sizes, bounds[:-1]).tolist()
-    encoded = build_tables_in_forks(build_run, len(bounds) - 1, num_proc, path_stem, costs)
+    encoded = build_tables_in_forks(build_run, len(bounds) - 1, num_proc, path_stem)
     if finish_batch is not None:
         return encoded
     # A map's output keeps its input's info and split, with the features of what it wrote.

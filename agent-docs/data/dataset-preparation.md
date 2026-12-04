@@ -285,6 +285,9 @@ Raw-text rows (`--mode text` under a fast BPE, WordPiece or WordLevel tokenizer)
 `--num_proc` workers, forked one after another by the tool's process, encode runs of rows and write the kept rows as
 Arrow (`halo/data/pipeline/text_encoding.py`), giving the ids, column widths and row order of the map. The first rows are
 compared with the tokenizer's own call before a worker starts, and a mismatch falls back to the map with a warning.
+While the workers encode, the tool's process copies the finished runs in row order into one file, in the batches
+`save_to_disk` writes (`halo/data/pipeline/forked_tables.py`). An unsharded artifact under the 500 MB at which
+`save_to_disk` starts a second file links that file in as its data file; any other is saved as before.
 A Unigram tokenizer (T5, XLM-R) keeps the map: a map worker holds a pickled copy whose scores differ in their last
 bit, so its ties can break another way than in a forked worker.
 

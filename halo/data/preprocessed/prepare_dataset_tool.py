@@ -26,6 +26,7 @@ from halo.data.conversation import TEMPLATE_COLUMN_KNOBS
 from halo.data.pipeline.coordinated_map import dataset_num_proc_override, ensure_cache_dir, scratch_dataset_maps
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.preparation import preprocess_dataset
+from halo.data.preprocessed.tokenizer_parsing import patch_tokenizer_file_parsing
 from halo.data.render_columns import reject_missing_render_column
 from halo.data.sources.loading import load_dataset_from_source, split_train_test
 from halo.data.sources.paths import (
@@ -95,10 +96,12 @@ def apply_tokenizer_overrides(tokenizer, config: PreprocessingConfig) -> None:
 
 def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
     logger.info(f"Loading tokenizer from {config.model_name_or_path}")
-    tokenizer = AutoTokenizer.from_pretrained(config.model_name_or_path, trust_remote_code=config.trust_remote_code)
+    with patch_tokenizer_file_parsing():
+        tokenizer = AutoTokenizer.from_pretrained(
+            config.model_name_or_path, trust_remote_code=config.trust_remote_code
+        )
     apply_tokenizer_overrides(tokenizer, config)
 
-    logger.info(f"Tokenizer vocab size: {len(tokenizer)}")
     logger.info(f"Pad token: {tokenizer.pad_token}")
     logger.info(f"EOS token: {tokenizer.eos_token}")
 
@@ -114,7 +117,6 @@ def load_vlm_processor(config: PreprocessingConfig):
     adopt_tokenizer_chat_template(processor)
 
     logger.info(f"VLM processor type: {type(processor).__name__}")
-    logger.info(f"Tokenizer vocab size: {len(tokenizer)}")
 
     return processor
 
@@ -313,6 +315,8 @@ def bake(
     logger.info(f"Train examples: {metadata.total_train_examples}")
     logger.info(f"Test examples: {metadata.total_test_examples}")
     logger.info(f"Num shards: {metadata.num_shards}")
+    # Counted once, for the stamp: a tokenizer builds its whole vocabulary to give its size.
+    logger.info(f"Tokenizer vocab size: {metadata.tokenizer_vocab_size}")
     if config.is_vlm:
         logger.info(f"VLM mode: {metadata.is_vlm}")
         logger.info(f"Has pixel_values: {metadata.has_pixel_values}")

@@ -327,11 +327,17 @@ The fused forward takes a call whose base layer is a plain `nn.Linear` and whose
 
 The update is PEFT's up to rounding: the fused sum is rounded once, where PEFT rounds the product, its scaling and the sum. The tests hold the fused output and gradients within 1.5 times PEFT's own distance from an fp64 copy of PEFT's forward, in fp32 and bf16. `tests/cpu/models/test_lora_fused_update.py` holds that and every fallback, and `tests/gpu/models/test_lora_fused_update.py` holds it on CUDA and on a tiny Muse Glimmer under both checkpointing modes.
 
+### One gradient for the input
+
+The fused forward still reads its input twice, in the base product and in the dropout, so autograd computes two input-sized gradients and sums them: one more pass per adapted layer, 364 a step on a Muse Glimmer with seven adapted projections in 52 layers. With one active adapter on a bias-free frozen base, the layer is one autograd node (`_AdaptedProduct`). Its backward masks the adapter's input gradient and lets the frozen weight's GEMM accumulate into it (`addmm_`), so the sum never runs. `HALO_LORA_FUSED_INPUT_GRADIENT=0` keeps the form above.
+
+The node draws its mask with `torch.native_dropout`, the call `F.dropout` makes on CUDA, so the masks and every later draw are the stock ones; the GPU test compares them bit for bit. It takes a `lora_dropout` that is exactly `nn.Dropout` (not in place) or `nn.Identity`. The node supports no second derivative. Under [selective recompute](#selective-recompute) it holds the replay slot.
+
 ## Selective recompute
 
 Under gradient checkpointing a decoder layer runs twice a step, and the second run repeats every frozen GEMM. A single-process SFT run spends memory it has measured to be free on skipping part of that (`RecomputePlan`, `halo/models/gradient_checkpointing.py`), in two ways:
 
-- **Replayed updates.** The fused forward's first pass caches a LoRA layer's output, base product and update together, on the recompute scope of the open checkpoint. The recompute returns that tensor and multiplies nothing. A custom autograd function saves the same two tensors in either pass (the low-rank activation and `lora_B`), so the backward is the one a recomputed forward gives: its gradients are the cached pass's, bit for bit. The widest inputs are cached first, since a cached byte spares GEMM time in proportion to the input width. The call must hold one active adapter on a bias-free base.
+- **Replayed updates.** The fused forward's first pass caches a LoRA layer's output, base product and update together, on the recompute scope of the open checkpoint. The recompute returns that tensor and multiplies nothing. A custom autograd function saves the same tensors in either pass (the low-rank activation and `lora_B`, and under [one gradient for the input](#one-gradient-for-the-input) the masked input and its mask), so the backward is the one a recomputed forward gives: its gradients are the cached pass's, bit for bit. The widest inputs are cached first, since a cached byte spares GEMM time in proportion to the input width. The call must hold one active adapter on a bias-free base.
 - **Kept layers.** With every update cached, the last layers of the forward run unchecked while room remains. Their activations stay, backward frees them before any recompute allocates, and they cache no update. This spares the launches of a whole recompute, which pays where the host bounds the step.
 
 The plan never spends what merely happens to be free:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """PEFT's LoRA ``Linear`` forward with the update accumulated by the ``lora_B`` GEMM: the knob, the outputs and
 gradients against PEFT's own forward across input shapes, bias, dropout, scalings and two adapters, every call that
-falls back to PEFT's forward, and the install."""
+falls back to PEFT's forward, the one-node form whose backward accumulates into the input gradient, and the install."""
 
 import pytest
 import torch
@@ -16,6 +16,7 @@ from halo.models.lora_update import fusable_adapters, patch_lora_linear_forward,
 from tests.common.numerics import fro_rel_err
 
 KNOB = "HALO_LORA_FUSED_UPDATE"
+INPUT_GRADIENT_KNOB = "HALO_LORA_FUSED_INPUT_GRADIENT"
 IN, OUT, RANK = 12, 10, 4
 
 
@@ -23,6 +24,7 @@ IN, OUT, RANK = 12, 10, 4
 def _installed(monkeypatch):
     patch_lora_linear_forward()
     monkeypatch.delenv(KNOB, raising=False)
+    monkeypatch.delenv(INPUT_GRADIENT_KNOB, raising=False)
 
 
 def _layer(base: nn.Module | None = None, *, alpha: float = 8, dtype=torch.float64, **config) -> LoraLinear:
@@ -55,7 +57,22 @@ def _value_and_grads(forward, layer: LoraLinear, x: torch.Tensor):
 def _accumulates_in_the_gemm(out: torch.Tensor) -> bool:
     """The fused forward returns a view of the rows its in-place GEMM wrote; PEFT's returns a sum."""
     names = [type(node).__name__ for node in (out.grad_fn, out.grad_fn.next_functions[0][0])]
-    return names == ["ViewBackward0", "AddmmBackward0"]
+    return names in (["ViewBackward0", "AddmmBackward0"], ["ViewBackward0", "_AdaptedProductBackward"])
+
+
+def _input_gradient_adds(out: torch.Tensor, x: torch.Tensor) -> int:
+    """How many gradients autograd sums for the rows of ``x`` under ``out``: the edges into the node that reshaped
+    ``x``, less one."""
+    seen, stack, edges = set(), [out.grad_fn], []
+    while stack:
+        node = stack.pop()
+        if node is None or node in seen:
+            continue
+        seen.add(node)
+        edges.extend(parent for parent, _ in node.next_functions)
+        stack.extend(parent for parent, _ in node.next_functions)
+    (rows,) = {node for node in seen if any(getattr(p, "variable", None) is x for p, _ in node.next_functions)}
+    return sum(parent is rows for parent in edges) - 1
 
 
 def test_the_knob_is_on_by_default_and_read_per_call(monkeypatch):
@@ -69,7 +86,9 @@ def test_the_knob_is_on_by_default_and_read_per_call(monkeypatch):
 @pytest.mark.parametrize("bias", [True, False], ids=["bias", "no_bias"])
 @pytest.mark.parametrize("dropout", [0.0, 0.3], ids=["no_dropout", "dropout"])
 @pytest.mark.parametrize("alpha", [8, 5], ids=["scaling_2", "scaling_1.25"])
-def test_the_fused_forward_matches_pefts(lead, bias, dropout, alpha):
+@pytest.mark.parametrize("input_gradient", ["1", "0"], ids=["one_node", "addmm"])
+def test_the_fused_forward_matches_pefts(monkeypatch, lead, bias, dropout, alpha, input_gradient):
+    monkeypatch.setenv(INPUT_GRADIENT_KNOB, input_gradient)
     layer = _layer(nn.Linear(IN, OUT, bias=bias), alpha=alpha, lora_dropout=dropout)
     x = _input(*lead)
     assert fusable_adapters(layer, x, (), {}) == ["default"]
@@ -100,6 +119,58 @@ def test_in_the_run_dtype_the_fused_forward_is_as_close_to_fp64_as_pefts(dtype):
         (exact_out, *exact_grads), (stock_out, *stock_grads), (fused_out, *fused_grads), strict=True
     ):
         assert fro_rel_err(fused, exact) <= 1.5 * fro_rel_err(stock, exact) + 1e-7
+
+
+@pytest.mark.parametrize("dropout", [0.0, 0.3, 1.0])
+def test_one_node_gives_the_input_a_single_gradient(monkeypatch, dropout):
+    """Without a base bias and with one adapter. The other knob value leaves autograd the sum of two."""
+    layer, x = _layer(nn.Linear(IN, OUT, bias=False), lora_dropout=dropout), _input(2, 5).requires_grad_()
+    assert _input_gradient_adds(layer(x), x) == 0
+    assert type(layer(x).grad_fn.next_functions[0][0]).__name__ == "_AdaptedProductBackward"
+    stock_out, stock_grads = _value_and_grads(_pefts, layer, x)
+    fused_out, fused_grads = _value_and_grads(lambda module, t: module(t), layer, x)
+    torch.testing.assert_close(fused_out, stock_out, rtol=1e-12, atol=1e-12)
+    for fused_grad, stock_grad in zip(fused_grads, stock_grads, strict=True):
+        torch.testing.assert_close(fused_grad, stock_grad, rtol=1e-12, atol=1e-12)
+    monkeypatch.setenv(INPUT_GRADIENT_KNOB, "0")
+    assert _input_gradient_adds(layer(x), x) == 1
+
+
+def test_one_node_in_eval_mode_draws_nothing():
+    layer, x = _layer(nn.Linear(IN, OUT, bias=False), lora_dropout=0.3).eval(), _input(2, 5).requires_grad_()
+    state = torch.get_rng_state()
+    out = layer(x)
+    assert torch.equal(torch.get_rng_state(), state)
+    assert type(out.grad_fn.next_functions[0][0]).__name__ == "_AdaptedProductBackward"
+    torch.testing.assert_close(out, _pefts(layer, x), rtol=1e-12, atol=1e-12)
+
+
+def test_one_node_with_a_frozen_adapter_weight_returns_no_gradient_for_it():
+    layer, x = _layer(nn.Linear(IN, OUT, bias=False), lora_dropout=0.3), _input(2, 5).requires_grad_()
+    layer.lora_A["default"].weight.requires_grad_(False)
+    torch.manual_seed(2)
+    grads = torch.autograd.grad(layer(x).pow(3).sum(), (x, layer.lora_B["default"].weight))
+    torch.manual_seed(2)
+    stock = torch.autograd.grad(_pefts(layer, x).pow(3).sum(), (x, layer.lora_B["default"].weight))
+    for grad, stock_grad in zip(grads, stock, strict=True):
+        torch.testing.assert_close(grad, stock_grad, rtol=1e-12, atol=1e-12)
+
+
+class _Scaled(nn.Dropout):
+    pass
+
+
+@pytest.mark.parametrize("case", ["base-bias", "trainable-base", "dropout-subclass", "knob-off"])
+def test_a_layer_one_node_does_not_take_keeps_the_addmm_form(monkeypatch, case):
+    layer = _layer(nn.Linear(IN, OUT, bias=case == "base-bias"), lora_dropout=0.3)
+    if case == "trainable-base":
+        layer.base_layer.weight.requires_grad_(True)
+    elif case == "dropout-subclass":
+        layer.lora_dropout["default"] = _Scaled(0.3)
+    elif case == "knob-off":
+        monkeypatch.setenv(INPUT_GRADIENT_KNOB, "0")
+    x = _input(2, 5).requires_grad_()
+    assert type(layer(x).grad_fn.next_functions[0][0]).__name__ == "AddmmBackward0"
 
 
 def test_every_active_adapter_is_accumulated():

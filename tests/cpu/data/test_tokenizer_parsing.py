@@ -10,8 +10,6 @@ from transformers import AutoTokenizer, GemmaTokenizer, tokenization_utils_base,
 
 from halo.data.preprocessed.tokenizer_parsing import patch_tokenizer_file_parsing
 
-pytestmark = pytest.mark.cpu
-
 _TEXT = "low lower <turn> newest <ghost>lowest"
 
 

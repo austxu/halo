@@ -2,6 +2,8 @@
 
 import functools
 import logging
+import os
+import tempfile
 from collections.abc import Callable
 from typing import Any
 
@@ -21,8 +23,15 @@ from halo.data.completion_spans import (
     resolve_span_bounds,
 )
 from halo.data.conversation import TEMPLATE_COLUMN_KNOBS, reject_unsupported_media_parts, resolve_json_value
-from halo.data.pipeline.coordinated_map import coordinated_filter, coordinated_map, resolve_map_num_proc
+from halo.data.pipeline.coordinated_map import (
+    coordinated_filter,
+    coordinated_map,
+    find_scratch_cache_dir,
+    resolve_map_num_proc,
+    run_load_rank_first,
+)
 from halo.data.pipeline.rejected_rows import is_valid_example, report_rejected_rows
+from halo.data.pipeline.text_encoding import encode_text_rows, supports_bulk_text_encoding
 from halo.data.pipeline.text_rows import build_chat_row_processor, build_text_row_processor, text_render_kwargs
 from halo.data.pipeline.vlm_rows import build_vlm_history
 from halo.data.preprocessed.metadata import PreprocessingConfig
@@ -103,6 +112,26 @@ def resolve_label_eos_token_ids(config: PreprocessingConfig, tokenizer: PreTrain
     return resolve_eos_token_ids(tokenizer, hf_config, generation_config)
 
 
+def _report_dropped_rows(
+    original_len: int,
+    kept_len: int,
+    config: PreprocessingConfig,
+    split_name: str,
+    *,
+    stage: str,
+    cause: str,
+    context: str,
+) -> None:
+    """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``."""
+    if original_len > 0 and kept_len == 0:
+        raise ValueError(
+            f"Every example in the '{split_name}' split was dropped during {stage} "
+            f"({original_len} → 0). The usual cause is {cause}, not max_length={config.max_length}. "
+            f"Inspect one raw example against the config."
+        )
+    report_rejected_rows(original_len, kept_len, context)
+
+
 def _drop_rejected_rows(
     tokenized: Dataset,
     config: PreprocessingConfig,
@@ -112,7 +141,6 @@ def _drop_rejected_rows(
     cause: str,
     context: str,
 ) -> Dataset:
-    """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``."""
     original_len = len(tokenized)
     tokenized = coordinated_filter(
         tokenized,
@@ -120,16 +148,7 @@ def _drop_rejected_rows(
         desc=f"filtering {split_name}",
         num_proc=resolve_map_num_proc(config.num_proc),
     )
-    filtered_len = len(tokenized)
-
-    if original_len > 0 and filtered_len == 0:
-        raise ValueError(
-            f"Every example in the '{split_name}' split was dropped during {stage} "
-            f"({original_len} → 0). The usual cause is {cause}, not max_length={config.max_length}. "
-            f"Inspect one raw example against the config."
-        )
-
-    report_rejected_rows(original_len, filtered_len, context)
+    _report_dropped_rows(original_len, len(tokenized), config, split_name, stage=stage, cause=cause, context=context)
     return tokenized
 
 
@@ -171,6 +190,35 @@ def _row_processor(
         eos_token_ids=eos_token_ids,
         **text_render_kwargs(config),
     )
+
+
+def _encode_text_in_bulk(
+    dataset: Dataset, tokenizer: PreTrainedTokenizer, config: PreprocessingConfig, split_name: str
+) -> Dataset | None:
+    """COLLECTIVE: the rows the text row map and its rejected-row filter leave, from :func:`encode_text_rows`. None
+    where the row map must run: another mode, outside :func:`scratch_dataset_maps` (the rows are files no later run
+    may key on), an empty split, a tokenizer or column :func:`supports_bulk_text_encoding` refuses, or an encoder
+    that disagrees with the tokenizer's call."""
+    staging_dir = find_scratch_cache_dir()
+    if config.mode != "text" or staging_dir is None or not len(dataset):
+        return None
+    if not supports_bulk_text_encoding(tokenizer, dataset, config.text_field):
+        return None
+    encode = functools.partial(
+        encode_text_rows,
+        dataset,
+        tokenizer,
+        text_field=config.text_field,
+        max_length=config.max_length,
+        append_eos=config.append_eos,
+        truncate=not config.pack_sequences,
+        num_proc=resolve_map_num_proc(config.num_proc),
+        path_stem=os.path.join(tempfile.mkdtemp(prefix=f"text-rows-{split_name}-", dir=staging_dir), "rows"),
+    )
+    tokenized = run_load_rank_first(encode, f"map operation (tokenizing {split_name})")
+    if tokenized is None:
+        logger.warning(f"Bulk text encoding disagrees with the tokenizer's call on {split_name}: mapping row by row")
+    return tokenized
 
 
 def _bake_labels(
@@ -231,25 +279,27 @@ def tokenize_dataset(
         eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
 
     logger.info(f"Tokenizing {split_name} split ({len(dataset)} examples)...")
-    tokenized = coordinated_map(
-        dataset,
-        _row_processor(config, tokenizer, eos_token_ids),
-        desc=f"tokenizing {split_name}",
-        num_proc=resolve_map_num_proc(config.num_proc),
-        # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
-        remove_columns=list(dataset.column_names),
-    )
-    tokenized = _drop_rejected_rows(
-        tokenized,
-        config,
-        split_name,
-        stage="tokenization",
-        cause=(
+    dropped = {
+        "stage": "tokenization",
+        "cause": (
             "a wrong field name (check conversation_field / text_field) or an "
             "assistant_message_template that does not match the rendered assistant turn"
         ),
-        context=f"tokenization of '{split_name}' (rows over max_length={config.max_length})",
-    )
+        "context": f"tokenization of '{split_name}' (rows over max_length={config.max_length})",
+    }
+    tokenized = _encode_text_in_bulk(dataset, tokenizer, config, split_name)
+    if tokenized is not None:
+        _report_dropped_rows(len(dataset), len(tokenized), config, split_name, **dropped)
+    else:
+        tokenized = coordinated_map(
+            dataset,
+            _row_processor(config, tokenizer, eos_token_ids),
+            desc=f"tokenizing {split_name}",
+            num_proc=resolve_map_num_proc(config.num_proc),
+            # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
+            remove_columns=list(dataset.column_names),
+        )
+        tokenized = _drop_rejected_rows(tokenized, config, split_name, **dropped)
     tokenized = _bake_labels(tokenized, tokenizer, config, split_name, eos_token_ids)
     _reject_fully_masked_labels(tokenized, split_name)
     return tokenized

@@ -1,0 +1,98 @@
+"""Arrow tables built by forked workers and read back in order: the workers share one counter of run indices, each
+appends the table of every run it takes to its own Arrow file, and the parent memory-maps the tables in run order."""
+
+import multiprocessing
+import traceback
+from collections.abc import Callable
+from multiprocessing.connection import Connection
+from multiprocessing.sharedctypes import Synchronized
+
+import pyarrow as pa
+from datasets import Dataset
+from datasets.table import MemoryMappedTable, Table, concat_tables
+
+
+def supports_forked_tables() -> bool:
+    """Whether workers can inherit the parent's memory: a run's inputs reach them unpickled."""
+    return "fork" in multiprocessing.get_all_start_methods()
+
+
+def _write_runs(
+    build_table: Callable[[int], pa.Table], runs: int, next_run: Synchronized, path: str, report: Connection
+) -> None:
+    """A worker: sends ``(written, failure)``, the ``(run, rows)`` pairs in file order and a traceback or None."""
+    written: list[tuple[int, int]] = []
+    failure = None
+    try:
+        with pa.OSFile(path, "wb") as sink:
+            writer = None
+            while True:
+                with next_run.get_lock():
+                    run = next_run.value
+                    next_run.value += 1
+                if run >= runs:
+                    break
+                table = build_table(run).combine_chunks()
+                writer = writer or pa.ipc.new_stream(sink, table.schema)
+                writer.write_table(table)
+                written.append((run, table.num_rows))
+            if writer is not None:
+                writer.close()
+    except BaseException:
+        failure = traceback.format_exc()
+    report.send((written, failure))
+
+
+def _ordered_table(paths: list[str], written: list[list[tuple[int, int]]], runs: int) -> Table:
+    """The rows of every run in run order, as slices of the workers' memory-mapped files."""
+    slices: list[Table | None] = [None] * runs
+    files = []
+    for path, pairs in zip(paths, written, strict=True):
+        if not pairs:
+            continue
+        files.append(MemoryMappedTable.from_file(path))
+        offset = 0
+        for run, rows in pairs:
+            slices[run] = files[-1].slice(offset, rows)
+            offset += rows
+    missing = [run for run, piece in enumerate(slices) if piece is None]
+    if missing:
+        raise RuntimeError(f"no worker reported runs {missing[:10]} of {runs}: a worker died while it built them")
+    filled = [piece for piece in slices if piece.num_rows]
+    return concat_tables(filled) if filled else files[0].slice(0, 0)
+
+
+def build_tables_in_forks(build_table: Callable[[int], pa.Table], runs: int, num_proc: int, path_stem: str) -> Dataset:
+    """``build_table(run)`` for every run in ``range(runs)``, built by ``num_proc`` forked workers and returned as one
+    dataset in run order, memory-mapped from ``<path_stem>-<worker>.arrow``. Every table shares one schema; a run may
+    hold no row. A worker's exception raises here as a ``RuntimeError`` carrying its traceback."""
+    if runs < 1:
+        raise ValueError("build_tables_in_forks needs at least one run: an output with no table has no schema")
+    context = multiprocessing.get_context("fork")
+    next_run = context.Value("q", 0)
+    paths = [f"{path_stem}-{worker:05d}.arrow" for worker in range(max(1, min(num_proc, runs)))]
+    workers = []
+    try:
+        for path in paths:
+            receive, send = context.Pipe(duplex=False)
+            process = context.Process(target=_write_runs, args=(build_table, runs, next_run, path, send))
+            process.start()
+            send.close()
+            workers.append((process, receive))
+        written = []
+        for process, receive in workers:
+            try:
+                pairs, failure = receive.recv()
+            except EOFError:
+                process.join()
+                pairs, failure = [], f"the worker exited with code {process.exitcode} before it reported"
+            if failure is not None:
+                raise RuntimeError(f"A forked table worker failed:\n{failure}")
+            written.append(pairs)
+            process.join()
+    finally:
+        for process, _ in workers:
+            if process.is_alive():
+                process.terminate()
+            process.join()
+    return Dataset(_ordered_table(paths, written, runs))

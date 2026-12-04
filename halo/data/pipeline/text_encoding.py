@@ -1,0 +1,154 @@
+"""Raw-text rows to token ids in bulk: runs of rows go through a fast tokenizer's Rust batch encoder, or piecewise
+through its BPE model, in forked workers that close the rows (truncation, EOS, rejected rows) as arrays and write
+Arrow. The rows are the ones the per-row text map and its rejected-row filter leave."""
+
+import functools
+import itertools
+import logging
+import os
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+from datasets import Dataset
+from tokenizers import Tokenizer
+from transformers import PreTrainedTokenizerBase, PreTrainedTokenizerFast
+
+from halo.data.pipeline.bpe_pieces import PieceEncoder, find_piece_split
+from halo.data.pipeline.forked_tables import build_tables_in_forks, supports_forked_tables
+
+logger = logging.getLogger(__name__)
+
+# Runs per worker: enough that the workers finish within a small share of the whole of each other, whatever the rows'
+# lengths.
+_RUNS_PER_WORKER = 16
+# Rows compared against the tokenizer's own call before any worker starts.
+_PROBE_ROWS = 8
+# What the tokenizer's call runs before the Rust encoder; a class replacing either may change the ids.
+_CALL_PATH = ("__call__", "_encode_plus")
+
+
+class BatchEncoder:
+    """The tokenizer's Rust batch encoder, without the offsets and the Python lists a tokenizer call builds."""
+
+    def __init__(self, backend: Tokenizer) -> None:
+        self._backend = backend
+
+    def encode(self, texts: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        """The ids of every text end to end, and each text's count."""
+        encodings = self._backend.encode_batch_fast(texts, add_special_tokens=False)
+        lengths = np.fromiter(map(len, encodings), dtype=np.int64, count=len(encodings))
+        ids = itertools.chain.from_iterable(encoding.ids for encoding in encodings)
+        return np.fromiter(ids, dtype=np.int64, count=int(lengths.sum())), lengths
+
+
+def supports_bulk_text_encoding(tokenizer: PreTrainedTokenizerBase, dataset: Dataset, text_field: str) -> bool:
+    """Whether :func:`encode_text_rows` reproduces the per-row map: a fast tokenizer whose class leaves the call path
+    to the Rust encoder alone, a string column, and a platform that forks."""
+    kind = type(tokenizer)
+    if not issubclass(kind, PreTrainedTokenizerFast) or not supports_forked_tables():
+        return False
+    if any(getattr(kind, name) is not getattr(PreTrainedTokenizerFast, name) for name in _CALL_PATH):
+        return False
+    if text_field not in dataset.column_names:
+        return False
+    column = dataset.features.arrow_schema.field(text_field).type
+    return pa.types.is_string(column) or pa.types.is_large_string(column)
+
+
+def close_rows(
+    ids: np.ndarray, lengths: np.ndarray, cap: int | None, eos_id: int | None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Each row cut to ``cap`` ids and ended with ``eos_id`` (None skips either), then the empty rows dropped: the
+    ids end to end and the kept rows' counts."""
+    kept = lengths if cap is None else np.minimum(lengths, cap)
+    if cap is not None and int(kept.sum()) != ids.size:
+        starts = np.cumsum(lengths) - lengths
+        ids = ids[np.arange(ids.size) - np.repeat(starts, lengths) < np.repeat(kept, lengths)]
+    if eos_id is not None:
+        ends = np.cumsum(kept + 1)
+        closed = np.empty(int(ends[-1]) if ends.size else 0, dtype=np.int64)
+        body = np.ones(closed.size, dtype=bool)
+        body[ends - 1] = False
+        closed[body] = ids
+        closed[ends - 1] = eos_id
+        ids, kept = closed, kept + 1
+    return ids, kept[kept > 0]
+
+
+def _token_table(ids: np.ndarray, lengths: np.ndarray) -> pa.Table:
+    offsets = pa.array(np.concatenate(([0], np.cumsum(lengths))), type=pa.int32())
+    return pa.table(
+        {
+            "input_ids": pa.ListArray.from_arrays(offsets, pa.array(ids, type=pa.int64())),
+            "attention_mask": pa.ListArray.from_arrays(offsets, pa.array(np.ones(ids.size, dtype=np.int64))),
+        }
+    )
+
+
+def _encode_run(
+    run: int, *, texts: pa.ChunkedArray, bounds: np.ndarray, encoder, cap: int | None, eos_id: int | None
+) -> pa.Table:
+    """Rows ``bounds[run]`` to ``bounds[run + 1]`` as closed token rows; a null or empty text is a rejected row."""
+    # A worker is one of the row's processes: the Rust encoder stays on its thread.
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    start, end = int(bounds[run]), int(bounds[run + 1])
+    kept = [text for text in texts.slice(start, end - start).to_pylist() if text]
+    ids, lengths = encoder.encode(kept) if kept else (np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64))
+    return _token_table(*close_rows(ids, lengths, cap, eos_id))
+
+
+def _balanced_bounds(texts: pa.ChunkedArray, runs: int) -> np.ndarray:
+    """Row boundaries of at most ``runs`` contiguous runs holding about equal bytes of text."""
+    sizes = pc.fill_null(pc.binary_length(texts), 0).to_numpy()
+    ends = np.cumsum(sizes, dtype=np.int64)
+    targets = ends[-1] * np.arange(1, runs) / runs
+    cuts = np.searchsorted(ends, targets, side="left") + 1
+    return np.unique(np.concatenate(([0], np.minimum(cuts, sizes.size), [sizes.size])))
+
+
+def _matches_tokenizer_call(tokenizer: PreTrainedTokenizerBase, encoder, texts: pa.ChunkedArray) -> bool:
+    """Whether ``encoder`` gives the first rows the ids of the tokenizer's own call, the row map's."""
+    probe = [text for text in texts.slice(0, _PROBE_ROWS).to_pylist() if text]
+    if not probe:
+        return True
+    expected = [tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"] for text in probe]
+    ids, lengths = encoder.encode(probe)
+    return lengths.tolist() == list(map(len, expected)) and ids.tolist() == list(itertools.chain(*expected))
+
+
+def encode_text_rows(
+    dataset: Dataset,
+    tokenizer: PreTrainedTokenizerFast,
+    *,
+    text_field: str,
+    max_length: int,
+    append_eos: bool,
+    truncate: bool,
+    num_proc: int,
+    path_stem: str,
+) -> Dataset | None:
+    """``input_ids`` and ``attention_mask`` of every row of ``dataset`` with a non-empty text, in row order, built by
+    ``num_proc`` workers into Arrow files under ``path_stem``: what the per-row text map and its rejected-row filter
+    produce. None when the encoder disagrees with the tokenizer's call on the first rows, before anything is written.
+    Call it where :func:`supports_bulk_text_encoding` holds."""
+    if dataset._indices is not None:
+        dataset = dataset.flatten_indices()
+    texts = dataset.data.column(text_field)
+    # The call the row map makes: it leaves the backend's truncation, padding and special-token splitting as the
+    # encoder must find them.
+    tokenizer("", add_special_tokens=False, truncation=False)
+    backend = tokenizer.backend_tokenizer
+    split = find_piece_split(backend)
+    encoder = BatchEncoder(backend) if split is None else PieceEncoder(backend, split)
+    if not _matches_tokenizer_call(tokenizer, encoder, texts):
+        return None
+    eos_id = tokenizer.eos_token_id if append_eos else None
+    cap = None if not truncate else max_length if eos_id is None else max_length - 1
+    bounds = _balanced_bounds(texts, num_proc * _RUNS_PER_WORKER)
+    logger.info(
+        f"Encoding {len(texts)} texts in {len(bounds) - 1} runs on {num_proc} workers "
+        f"({'piecewise BPE' if split is not None else 'batch encoder'})"
+    )
+    build_run = functools.partial(_encode_run, texts=texts, bounds=bounds, encoder=encoder, cap=cap, eos_id=eos_id)
+    return build_tables_in_forks(build_run, len(bounds) - 1, num_proc, path_stem)

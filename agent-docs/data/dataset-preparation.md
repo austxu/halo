@@ -275,17 +275,25 @@ A map's callable is pickled once per map, not per worker task (`_PickledOnceCall
 `halo/data/pipeline/coordinated_map.py`), so a 190-worker bake of `HuggingFaceH4/ultrachat_200k` takes 69 s as chat
 rows and 50 s as packed text.
 
-Raw-text rows (`--mode text` under a fast tokenizer) skip the row map and its filter. `--num_proc` forked
-workers encode runs of rows and write the kept rows as Arrow (`halo/data/pipeline/text_encoding.py`), giving the
-ids, column widths and row order of the map. The first rows are compared with the tokenizer's own call before a
-worker starts, and a mismatch falls back to the map with a warning. The workers call the tokenizer's Rust batch
-encoder. Where a BPE tokenizer hands its model whole texts (no pre-tokenizer, as Gemma's does), they encode each
-text word by word and remember every word's ids (`halo/data/pipeline/bpe_pieces.py`): a text is cut only where
-no vocabulary token spans the cut, so the ids cannot change, and each worker checks one text of every run against
-the stock encoder. With `--pack_sequences` and an EOS on every row the same workers pack each 1000-row batch as
-they encode it, so the bake writes the packed rows alone and logs one `tokenizing and packing` stage. A local
-flat `.parquet` input that fits in an eighth of the free host RAM is read into memory instead of copied into the
-`datasets` cache, while the tokenizer loads.
+Raw-text rows (`--mode text` under a fast BPE, WordPiece or WordLevel tokenizer) skip the row map and its filter.
+`--num_proc` forked workers encode runs of rows and write the kept rows as Arrow
+(`halo/data/pipeline/text_encoding.py`), giving the ids, column widths and row order of the map. The first rows are
+compared with the tokenizer's own call before a worker starts, and a mismatch falls back to the map with a warning.
+A Unigram tokenizer (T5, XLM-R) keeps the map: a map worker holds a pickled copy whose scores differ in their last
+bit, so its ties can break another way than in a forked worker.
+
+The workers call the tokenizer's Rust batch encoder. Where a BPE tokenizer hands its model whole texts, they encode
+each text word by word and remember every word's ids (`halo/data/pipeline/bpe_pieces.py`). That covers a
+normalizer that only turns the space into `▁` (Gemma), the same after a prepended `▁` (Phi-3) and a `Metaspace`
+pre-tokenizer that does not split (Mistral). A text is cut around its added tokens first, then only where no
+vocabulary token spans the cut, so the ids cannot change, and each worker checks one text of every run against
+the stock encoder. On one core this is about 4 times the tokenizer's own call for these tokenizers and 1.1 to 1.5
+times for one that pre-tokenizes, where the Rust encoder already caches words.
+
+With `--pack_sequences`, an EOS on every row and at least four 1000-row batches per worker, the same workers pack
+each batch as they encode it, so the bake writes the packed rows alone and logs one `tokenizing and packing` stage.
+A local flat `.parquet` input that fits in an eighth of the free host RAM is read into memory instead of copied
+into the `datasets` cache, while the tokenizer loads.
 
 The pack runs on the `--num_proc` workers too. TRL packs each 1000-row batch on its own, so every worker
 packs whole batches and the artifact holds the same rows at any worker count. Packed rows store no

@@ -13,6 +13,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from datasets import Dataset
 from tokenizers import Tokenizer
+from tokenizers.models import BPE, WordLevel, WordPiece
 from transformers import PreTrainedTokenizerBase, PreTrainedTokenizerFast
 
 from halo.data.pipeline.bpe_pieces import TOKEN_ID_DTYPE, PieceEncoder, find_piece_split
@@ -27,6 +28,9 @@ _RUNS_PER_WORKER = 16
 _PROBE_ROWS = 8
 # What the tokenizer's call runs before the Rust encoder; a class replacing either may change the ids.
 _CALL_PATH = ("__call__", "_encode_plus")
+# The models a map worker's pickled copy of the tokenizer holds exactly. A Unigram model's scores change in their last
+# bit on that trip and break ties another way, so only the row map gives its rows.
+_EXACTLY_PICKLED_MODELS = (BPE, WordLevel, WordPiece)
 
 
 class BatchEncoder:
@@ -45,11 +49,14 @@ class BatchEncoder:
 
 def supports_bulk_text_encoding(tokenizer: PreTrainedTokenizerBase, dataset: Dataset, text_field: str) -> bool:
     """Whether :func:`encode_text_rows` reproduces the per-row map: a fast tokenizer whose class leaves the call path
-    to the Rust encoder alone, a string column, and a platform that forks."""
+    to the Rust encoder alone and whose model a map worker's copy holds exactly, a string column, and a platform that
+    forks."""
     kind = type(tokenizer)
     if not issubclass(kind, PreTrainedTokenizerFast) or not supports_forked_tables():
         return False
     if any(getattr(kind, name) is not getattr(PreTrainedTokenizerFast, name) for name in _CALL_PATH):
+        return False
+    if not isinstance(tokenizer.backend_tokenizer.model, _EXACTLY_PICKLED_MODELS):
         return False
     if text_field not in dataset.column_names:
         return False

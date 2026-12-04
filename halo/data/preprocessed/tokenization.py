@@ -72,6 +72,9 @@ _VLM_ROW_DATA_ERRORS = (
 
 # Rows the fully-masked-labels refusal probes at each end of a baked split.
 _LABEL_PROBE_ROWS = 64
+# Pack batches per worker below which a text bake encodes and packs apart: a worker takes whole batches, so with
+# fewer the last ones leave most workers idle for longer than a second pass over the rows costs.
+_FUSED_BATCHES_PER_WORKER = 4
 
 
 def _completion_only_labels(
@@ -251,8 +254,8 @@ def tokenize_packed_text(
 ) -> Dataset | None:
     """COLLECTIVE: the packed rows of :func:`tokenize_dataset` then :func:`coordinated_pack`, each batch encoded and
     packed by one worker with no copy of the unpacked rows between. None where the two steps must run apart: wherever
-    the bulk encoder does not run, a row without an EOS (an empty row would then decide the batches) or baked labels.
-    Refuses a split that keeps no row as tokenization does."""
+    the bulk encoder does not run, a row without an EOS (an empty row would then decide the batches), baked labels, or
+    too few batches to keep every worker busy."""
     reject_unrendered_reasoning_effort(tokenizer, config.reasoning_effort_field)
     tokenizer = resolve_tokenizer_backend(tokenizer, config.tokenizer_backend)
     if not config.append_eos or tokenizer.eos_token_id is None or config.train_on_completions_only:
@@ -266,16 +269,15 @@ def tokenize_packed_text(
     # With an EOS on every row, the rows a text row map keeps are the non-empty texts.
     sizes = pc.binary_length(dataset.data.column(config.text_field))
     documents = pc.sum(pc.greater(sizes, 0)).as_py() or 0
-    packed = None
-    if documents:
-        logger.info(f"Tokenizing and packing {split_name} split ({len(dataset)} examples)...")
-        packed = _encode_text_in_bulk(dataset, tokenizer, config, split_name, pack=True)
-        if packed is None:
-            return None
-        document_format = {"type": None, "format_kwargs": {}, "columns": ["input_ids"], "output_all_columns": False}
-        packed = restore_document_format(packed, document_format, ["input_ids"])
+    if documents < _FUSED_BATCHES_PER_WORKER * resolve_map_num_proc(config.num_proc) * PACK_BATCH_ROWS:
+        return None
+    logger.info(f"Tokenizing and packing {split_name} split ({len(dataset)} examples)...")
+    packed = _encode_text_in_bulk(dataset, tokenizer, config, split_name, pack=True)
+    if packed is None:
+        return None
     _report_dropped_rows(len(dataset), documents, config, split_name, **_dropped_row_report(config, split_name))
-    return packed
+    document_format = {"type": None, "format_kwargs": {}, "columns": ["input_ids"], "output_all_columns": False}
+    return restore_document_format(packed, document_format, ["input_ids"])
 
 
 def _bake_labels(

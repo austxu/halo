@@ -19,14 +19,37 @@ from halo.data.pipeline.forked_tables import supports_forked_tables
 from halo.data.pipeline.rejected_rows import is_valid_example
 from halo.data.pipeline.text_encoding import close_rows, encode_text_rows, supports_bulk_text_encoding
 from halo.data.pipeline.text_rows import build_text_row_processor
-from tests.common.whole_text_bpe import CORPUS, EDGE_TEXTS, build_whole_text_bpe, build_word_level_tokenizer
+from tests.common.whole_text_bpe import (
+    CORPUS,
+    EDGE_TEXTS,
+    build_unigram_tokenizer,
+    build_whole_text_bpe,
+    build_word_level_tokenizer,
+)
 
 pytestmark = pytest.mark.skipif(not supports_forked_tables(), reason="the platform cannot fork")
+
+
+def _with_added_tokens(prepend: str | None) -> PreTrainedTokenizerFast:
+    """Added tokens the edge texts hold: one inside another, one that strips the spaces after it, and plain ones."""
+    tokenizer = build_whole_text_bpe(merges_across_spaces=False, prepend=prepend)
+    plain = [AddedToken(content, normalized=False) for content in ("\n\n", "\n\n\n", "dog", "the q", "</")]
+    tokenizer.backend_tokenizer.add_tokens([*plain, AddedToken("fox", normalized=False, rstrip=True)])
+    return tokenizer
+
 
 _TOKENIZERS = {
     "piecewise": lambda: build_whole_text_bpe(merges_across_spaces=False),
     "piecewise_with_blockers": lambda: build_whole_text_bpe(merges_across_spaces=True),
     "byte_fallback": lambda: build_whole_text_bpe(merges_across_spaces=False, byte_fallback=True),
+    "prepended": lambda: build_whole_text_bpe(merges_across_spaces=False, prepend="normalizer"),
+    "prepended_with_blockers": lambda: build_whole_text_bpe(merges_across_spaces=True, prepend="normalizer"),
+    "metaspace_always": lambda: build_whole_text_bpe(merges_across_spaces=True, prepend="always"),
+    "metaspace_first": lambda: build_whole_text_bpe(merges_across_spaces=False, prepend="first"),
+    "metaspace_never": lambda: build_whole_text_bpe(merges_across_spaces=False, prepend="never"),
+    "added_tokens": lambda: _with_added_tokens(None),
+    "added_tokens_prepended": lambda: _with_added_tokens("normalizer"),
+    "added_tokens_metaspace_first": lambda: _with_added_tokens("first"),
     "word_level": build_word_level_tokenizer,
 }
 _KNOBS = [
@@ -247,8 +270,11 @@ def _set(name: str, value):
         _with(_set("normalizer", normalizers.NFKC())),
         _with(_set("normalizer", normalizers.Sequence([normalizers.Replace(" ", "▁")]))),
         _with(_set("normalizer", normalizers.Replace(" ", "▁▁"))),
+        _with(_set("normalizer", normalizers.Sequence([normalizers.Prepend("_"), normalizers.Replace(" ", "▁")]))),
         _with(_set("pre_tokenizer", pre_tokenizers.Whitespace())),
         _with(_set("pre_tokenizer", pre_tokenizers.Split("▁", "merged_with_previous"))),
+        build_whole_text_bpe(merges_across_spaces=False, prepend="normalizer", dropout=0.1),
+        _with(_set("pre_tokenizer", pre_tokenizers.Metaspace(replacement="▁", prepend_scheme="first", split=True))),
         _with(lambda backend: backend.add_tokens([AddedToken("fox", normalized=True)])),
     ],
     ids=[
@@ -259,8 +285,11 @@ def _set(name: str, value):
         "other_normalizer",
         "normalizer_sequence",
         "two_character_replacement",
+        "another_prepended_character",
         "working_pre_tokenizer",
         "split_on_the_delimiter",
+        "prepended_with_dropout",
+        "splitting_metaspace",
         "normalized_added_token",
     ],
 )
@@ -274,6 +303,13 @@ def test_blockers_are_the_characters_before_a_space_inside_a_token() -> None:
     assert len(held) > 1, "the trained vocabulary must hold several such tokens"
     pattern = find_piece_split(backend).cut.pattern
     assert set(re.sub(r"\\(.)", r"\1", pattern[pattern.index("[") + 1 : pattern.index("]")])) == held | {"▁"}
+
+
+def test_a_unigram_tokenizer_keeps_the_row_map() -> None:
+    """A map worker's pickled copy rounds its scores, so ties may break another way than in the copy a fork holds."""
+    dataset = Dataset.from_dict({"text": ["the dog"]})
+    assert not supports_bulk_text_encoding(build_unigram_tokenizer(), dataset, "text")
+    assert supports_bulk_text_encoding(build_word_level_tokenizer(), dataset, "text")
 
 
 class _RewritingTokenizer(PreTrainedTokenizerFast):

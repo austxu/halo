@@ -4,7 +4,7 @@
 import json
 
 from tokenizers import AddedToken, Regex, Tokenizer, normalizers, pre_tokenizers, trainers
-from tokenizers.models import BPE, WordLevel
+from tokenizers.models import BPE, Unigram, WordLevel
 from transformers import PreTrainedTokenizerFast
 
 CORPUS = [
@@ -61,9 +61,13 @@ def _trained_bpe(pre_tokenizer) -> tuple[dict[str, int], list[tuple[str, str]]]:
     return model["vocab"], [tuple(merge) for merge in model["merges"]]
 
 
-def build_whole_text_bpe(*, merges_across_spaces: bool, **model_kwargs) -> PreTrainedTokenizerFast:
+def build_whole_text_bpe(
+    *, merges_across_spaces: bool, prepend: str | None = None, **model_kwargs
+) -> PreTrainedTokenizerFast:
     """A BPE tokenizer handing its model whole texts. ``merges_across_spaces`` trains it that way too, so its
-    vocabulary holds tokens with a character before a ``▁``; otherwise only ``>▁</`` does, added by hand."""
+    vocabulary holds tokens with a character before a ``▁``; otherwise only ``>▁</`` does, added by hand. ``prepend``
+    gives it a SentencePiece conversion's form: ``"normalizer"`` puts a ``▁`` before every text, any other value is
+    the prepend scheme of a ``Metaspace`` pre-tokenizer that does not split."""
     if merges_across_spaces:
         vocab, merges = _trained_bpe(None)
     else:
@@ -72,8 +76,13 @@ def build_whole_text_bpe(*, merges_across_spaces: bool, **model_kwargs) -> PreTr
             vocab.setdefault(left + right, len(vocab))
             merges.append((left, right))
     backend = Tokenizer(BPE(vocab, merges, unk_token="<unk>", **model_kwargs))
-    backend.normalizer = normalizers.Replace(" ", "▁")
-    backend.pre_tokenizer = pre_tokenizers.Split(" ", "merged_with_previous")
+    if prepend == "normalizer":
+        backend.normalizer = normalizers.Sequence([normalizers.Prepend("▁"), normalizers.Replace(" ", "▁")])
+    elif prepend is not None:
+        backend.pre_tokenizer = pre_tokenizers.Metaspace(replacement="▁", prepend_scheme=prepend, split=False)
+    else:
+        backend.normalizer = normalizers.Replace(" ", "▁")
+        backend.pre_tokenizer = pre_tokenizers.Split(" ", "merged_with_previous")
     backend.add_special_tokens([AddedToken(token, normalized=False, special=True) for token in _SPECIALS])
     return _wrap(backend)
 
@@ -83,4 +92,14 @@ def build_word_level_tokenizer() -> PreTrainedTokenizerFast:
     backend = Tokenizer(WordLevel({token: i for i, token in enumerate(_SPECIALS + words)}, unk_token="<unk>"))
     backend.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     backend.add_special_tokens([AddedToken(token, normalized=False, special=True) for token in _SPECIALS])
+    return _wrap(backend)
+
+
+def build_unigram_tokenizer() -> PreTrainedTokenizerFast:
+    """A Unigram tokenizer over the same corpus, whose scores are floats."""
+    backend = Tokenizer(Unigram())
+    backend.pre_tokenizer = pre_tokenizers.Metaspace()
+    backend.train_from_iterator(
+        CORPUS, trainers.UnigramTrainer(vocab_size=120, special_tokens=_SPECIALS, unk_token="<unk>")
+    )
     return _wrap(backend)

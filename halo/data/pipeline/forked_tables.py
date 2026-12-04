@@ -127,9 +127,11 @@ def build_tables_in_forks(
             if failure is not None:
                 raise RuntimeError(f"A forked table worker failed:\n{failure}")
             written.append(pairs)
-    finally:
-        # A worker left running by a failure takes no further run, and ends with the one it is building.
+    except BaseException:
+        # A worker a failure leaves running takes no further run, and ends with the one it is building.
         with next_run.get_lock():
             next_run.value = len(schedule)
         root.join()
+        raise
+    # Every worker has closed its file and reported; none is waited for, since a large process takes its time to exit.
     return Dataset(_ordered_table(paths, written, runs))

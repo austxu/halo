@@ -56,10 +56,8 @@ def _bake(tmp_path, name: str, tokenizer, config: PreprocessingConfig) -> tuple[
     ],
     ids=["packed", "wrapped_no_eos", "truncated"],
 )
-@pytest.mark.parametrize("fused_batches_per_worker", [0, 4], ids=["one_pass", "pack_apart"])
-def test_the_artifact_is_the_row_maps(tmp_path, monkeypatch, name, knobs, fused_batches_per_worker) -> None:
+def test_the_artifact_is_the_row_maps(tmp_path, monkeypatch, name, knobs) -> None:
     monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
-    monkeypatch.setattr(tokenization, "_FUSED_BATCHES_PER_WORKER", fused_batches_per_worker)
     tokenizer = _TOKENIZERS[name]()
     config = PreprocessingConfig(model_name_or_path="fake/model", mode="text", num_proc=3, **knobs)
     bulk, bulk_stamp = _bake(tmp_path, "bulk", tokenizer, config)
@@ -75,14 +73,12 @@ def test_the_artifact_is_the_row_maps(tmp_path, monkeypatch, name, knobs, fused_
 
 
 def test_a_packed_bake_with_an_eos_packs_in_the_encoding_workers(tmp_path, monkeypatch) -> None:
-    """One pass where every kept row is known up front and the batches keep the workers busy; the pack of its own
-    wherever a row may come out empty or the batches are too few."""
+    """One pass where every kept row is known up front; the pack of its own wherever a row may come out empty."""
     monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
     packs = []
     monkeypatch.setattr(preparation, "coordinated_pack", lambda rows, **kwargs: packs.append(kwargs) or rows)
     tokenizer = build_word_level_tokenizer()
-    for append_eos, batches_per_worker, packed_apart in ((True, 0, 0), (False, 0, 1), (True, 4, 1)):
-        monkeypatch.setattr(tokenization, "_FUSED_BATCHES_PER_WORKER", batches_per_worker)
+    for append_eos in (True, False):
         config = PreprocessingConfig(
             model_name_or_path="fake/model",
             mode="text",
@@ -92,9 +88,9 @@ def test_a_packed_bake_with_an_eos_packs_in_the_encoding_workers(tmp_path, monke
             append_eos=append_eos,
         )
         packs.clear()
-        with scratch_dataset_maps(str(tmp_path / f"scratch-{append_eos}-{batches_per_worker}")):
+        with scratch_dataset_maps(str(tmp_path / f"scratch-{append_eos}")):
             preprocess_dataset(_corpus(), tokenizer, config)
-        assert len(packs) == packed_apart, f"append_eos={append_eos}, {batches_per_worker} batches per worker"
+        assert len(packs) == (not append_eos), f"append_eos={append_eos}"
 
 
 def test_the_bulk_encoder_runs_only_inside_a_scratch_block(tmp_path, monkeypatch) -> None:

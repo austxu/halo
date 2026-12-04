@@ -45,10 +45,12 @@ def _write_runs(
                 if taken >= len(schedule):
                     break
                 run = schedule[taken]
-                table = build_table(run).combine_chunks()
-                writer = writer or pa.ipc.new_stream(sink, table.schema)
-                writer.write_table(table)
-                written.append((run, table.num_rows))
+                table = build_table(run)
+                if table is not None:
+                    table = table.combine_chunks()
+                    writer = writer or pa.ipc.new_stream(sink, table.schema)
+                    writer.write_table(table)
+                written.append((run, None if table is None else table.num_rows))
             if writer is not None:
                 writer.close()
     except BaseException:
@@ -83,22 +85,28 @@ def _branch_out(
         branch.join()
 
 
-def _ordered_table(paths: list[str], written: list[list[tuple[int, int]]], runs: int) -> Table:
-    """The rows of every run in run order, as slices of the workers' memory-mapped files."""
+def _ordered_table(paths: list[str], written: list[list[tuple[int, int | None]]], runs: int) -> Table:
+    """The rows of every run in run order, as slices of the workers' memory-mapped files; a run reported with None
+    rows built no table."""
     slices: list[Table | None] = [None] * runs
+    reported = set()
     files = []
     for path, pairs in zip(paths, written, strict=True):
-        if not pairs:
+        reported.update(run for run, _ in pairs)
+        if all(rows is None for _, rows in pairs):
             continue
         files.append(MemoryMappedTable.from_file(path))
         offset = 0
         for run, rows in pairs:
-            slices[run] = files[-1].slice(offset, rows)
-            offset += rows
-    missing = [run for run, piece in enumerate(slices) if piece is None]
+            if rows:
+                slices[run] = files[-1].slice(offset, rows)
+                offset += rows
+    missing = sorted(set(range(runs)) - reported)
     if missing:
         raise RuntimeError(f"no worker reported runs {missing[:10]} of {runs}: a worker died while it built them")
-    filled = [piece for piece in slices if piece.num_rows]
+    if not files:
+        raise RuntimeError(f"none of the {runs} runs built a table: the output has no schema")
+    filled = [piece for piece in slices if piece is not None]
     return concat_tables(filled) if filled else files[0].slice(0, 0)
 
 
@@ -112,9 +120,9 @@ def build_tables_in_forks(
 ) -> Dataset | None:
     """``build_table(run)`` for every run in ``range(runs)``, built by ``num_proc`` forked workers and returned as one
     dataset in run order, memory-mapped from ``<path_stem>-<worker>.arrow``. Every table shares one schema; a run may
-    hold no row. With ``costs`` (one per run) the costliest runs are taken first, so the workers end closer together.
-    With ``prepare`` the workers fork while the parent calls it, and each builds its runs with
-    ``build_table(prepared)(run)`` on a pickled copy of the result; None from it ends them with no run built, and
+    hold no row, or build None for no table. With ``costs`` (one per run) the costliest runs are taken first, so the
+    workers end closer together. With ``prepare`` the workers fork while the parent calls it, and each builds its runs
+    with ``build_table(prepared)(run)`` on a pickled copy of the result; None from it ends them with no run built, and
     None is returned. A worker's exception raises here as a ``RuntimeError`` carrying its traceback, once the other
     workers have ended the run each was building."""
     if runs < 1:

@@ -85,8 +85,8 @@ Nothing beyond Halo and its pinned dependencies.
 - While the run trains, the parameters sit on two devices and the host holds about 3.5 GiB more. The first media row
   moves the tower layers back with a warning. A parameter unfrozen after the first step is neither clipped nor cleared.
   The one-node adapted layer supports no second derivative.
-- What is left: at 4k and the largest batches the GPU is busy 97% of the step and memory holds only part of the frozen
-  outputs, so the rest is recomputed. At 1k batch 1 about a quarter of the step is host time.
+- What is left: at 4k and the largest batches the GPU is busy 97% to 99% of a profiled step and memory holds only part
+  of the frozen outputs, so the rest is recomputed. At 1k batch 1 the GPU is busy about half of a profiled step.
 - Not run: any multi-GPU run, a Blackwell card, the 2-GPU test of the fused optimizer and any resume with the reserved
   moments on a GPU.
 - Under context parallelism the query and key norm stays on upstream's forward. The fused LoRA update leaves DoRA,

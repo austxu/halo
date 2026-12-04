@@ -1,7 +1,9 @@
-"""One parse of a tokenizer file per load. transformers reads a ``tokenizer.json`` once for its added tokens and once
-more for its model, and each read parses the whole file: tens of megabytes where the vocabulary is large."""
+"""What a tokenizer load in the preparation tool leaves out: the second parse of a ``tokenizer.json`` that
+transformers reads once for its added tokens and once for its model, and the collector's walks over the objects the
+load is still building."""
 
 import contextlib
+import gc
 import json
 from collections.abc import Iterator
 
@@ -43,3 +45,18 @@ def patch_tokenizer_file_parsing() -> Iterator[None]:
     finally:
         for module in _LOADER_MODULES:
             module.json = json
+
+
+@contextlib.contextmanager
+def loaded_objects_kept() -> Iterator[None]:
+    """Within the block the cyclic collector rests, and what the block leaves alive is moved out of its generations.
+    A large vocabulary loads as over a million objects that all stay, and every collection the allocations trigger
+    walks each of them, as would the first collection after the load. Reference counting frees them as before."""
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.freeze()
+        if collecting:
+            gc.enable()

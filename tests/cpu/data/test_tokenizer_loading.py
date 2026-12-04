@@ -1,14 +1,16 @@
 #!/usr/bin/env python
-"""``patch_tokenizer_file_parsing`` (:mod:`halo.data.preprocessed.tokenizer_parsing`): a tokenizer whose class builds
-its own backend loads to the tokenizer the unpatched loader gives, from one parse of its ``tokenizer.json``."""
+""":mod:`halo.data.preprocessed.tokenizer_loading`: a tokenizer whose class builds its own backend loads to the
+tokenizer the unpatched loader gives, from one parse of its ``tokenizer.json``, and the objects a load leaves are out
+of the collector's generations."""
 
+import gc
 import json
 import os
 
 import pytest
 from transformers import AutoTokenizer, GemmaTokenizer, tokenization_utils_base, tokenization_utils_tokenizers
 
-from halo.data.preprocessed.tokenizer_parsing import patch_tokenizer_file_parsing
+from halo.data.preprocessed.tokenizer_loading import loaded_objects_kept, patch_tokenizer_file_parsing
 
 _TEXT = "low lower <turn> newest <ghost>lowest"
 
@@ -65,6 +67,23 @@ def test_the_loader_modules_get_json_back(saved_tokenizer) -> None:
             AutoTokenizer.from_pretrained(os.path.join(saved_tokenizer, "missing"))
     assert tokenization_utils_base.json is json
     assert tokenization_utils_tokenizers.json is json
+
+
+def test_what_a_load_leaves_is_out_of_the_generations() -> None:
+    frozen = gc.get_freeze_count()
+    try:
+        with loaded_objects_kept():
+            assert not gc.isenabled()
+            kept = [[index] for index in range(1000)]
+        assert gc.isenabled()
+        assert gc.get_freeze_count() >= frozen + len(kept)
+        gc.disable()
+        with loaded_objects_kept():
+            pass
+        assert not gc.isenabled(), "a collector found resting stays so"
+    finally:
+        gc.enable()
+        gc.unfreeze()
 
 
 if __name__ == "__main__":

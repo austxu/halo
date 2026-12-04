@@ -275,9 +275,11 @@ A map's callable is pickled once per map, not per worker task (`_PickledOnceCall
 `halo/data/pipeline/coordinated_map.py`), so a 190-worker bake of `HuggingFaceH4/ultrachat_200k` takes 69 s as chat
 rows and 50 s as packed text.
 
-The tool parses each tokenizer file once per load (`halo/data/preprocessed/tokenizer_parsing.py`). transformers
-reads a `tokenizer.json` for its added tokens and again for its model, and each read parses the whole file, so a
-tokenizer with a 262k-token vocabulary (Gemma 4) loads about 30% sooner.
+The tool's tokenizer load skips two costs (`halo/data/preprocessed/tokenizer_loading.py`). transformers reads a
+`tokenizer.json` for its added tokens and again for its model, each read parsing the whole file; the tool parses it
+once. The cyclic collector rests while the tokenizer loads and never walks what the load left, since a large
+vocabulary is over a million objects that all stay. Together a 262k-token tokenizer (Gemma 4) loads in about 60% of the
+time.
 
 Raw-text rows (`--mode text` under a fast BPE, WordPiece or WordLevel tokenizer) skip the row map and its filter.
 `--num_proc` workers, forked one after another by the tool's process, encode runs of rows and write the kept rows as

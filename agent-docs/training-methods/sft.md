@@ -85,6 +85,19 @@ Too high a learning rate erases pretrained capability without showing up in the 
 
 Pair with `lr_scheduler_type: cosine` and a warmup of ~3–5% of the run. There is no `warmup_ratio`: `warmup_steps` ≥ 1 is an exact step count, below 1 a fraction of the total (`warmup_steps: 0.03`).
 
+## Head cross-entropy kernel
+
+A single-process run with a frozen output embedding takes its training loss from the last hidden state instead of the model's logits. `head_cross_entropy` (`halo/kernels/head_cross_entropy.py`) sweeps the positions in chunks of `logit_chunk_rows` rows. Per chunk it runs the head GEMM, one Triton launch and one GEMM back. The launch reads each row of logits twice: an online softmax that folds the family's head transform, the loss, the entropy and the accuracy, then a pass that overwrites the logits with their gradient. The loss is linear in its upstream gradient, so backward scales the hidden-state gradient the forward already holds and multiplies nothing. No `[positions, vocabulary]` plane outlives a chunk and none exists in fp32.
+
+- **What takes it.** A training step of `DistributedSFTTrainer` in a one-process run whose `lm_head` is a plain bias-free `nn.Linear`, frozen, without an adapter, in the autocast dtype. The loss must be the model's own next-token cross-entropy: `loss_type: nll`, Liger off, no router aux loss, MTP head, label smoother or `compute_loss_func`. LoRA on the decoder is the case it is written for.
+- **What runs the model's forward.** Every other run, and every evaluation step. A backbone that returns another number of positions than the labels hold raises, naming the knob.
+- **Arithmetic.** The kernel rounds the scaled logits, the softcap's argument, its `tanh` and the capped logits to the head's dtype where the eager head does, and computes the softmax in fp32 as the eager loss does. The loss differs from the logits path by the rounding of a head GEMM over another row count, 5e-5 relative on the first step of the Muse Glimmer 30B reference row.
+- **Metrics.** `mean_token_accuracy` and `entropy` come from the same launch, over the positions the loss scores.
+- **No compile in a step.** The trainer warms the kernel for its head's dtype and softcap when `train()` starts.
+- **Tests.** `tests/cpu/kernels/test_head_cross_entropy.py` holds the function to autograd through the eager head off CUDA, across chunks, head transforms and ignored targets, and holds what backward keeps and runs. `tests/gpu/kernels/test_head_cross_entropy_kernel.py` holds the kernel to the torch fold it mirrors and to an fp64 copy of the eager head, with a wrong softcap as the control.
+
+On by default; `HALO_SFT_FUSED_HEAD_LOSS=0` keeps the logits path.
+
 ## Vision-language models
 
 Two verdicts decide a vision-language run. The **model class follows the checkpoint**: a multimodal config loads through `AutoModelForImageTextToText`, still via `load_distributed_model`, so a MoE VLM gets the same EP/TP/CP wrapping. `text_only_model: true` overrides that: the checkpoint loads through its text-only CausalLM sibling, the vision tower is dropped, and image columns are refused.

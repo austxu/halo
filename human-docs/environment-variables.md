@@ -90,6 +90,8 @@ the default.
     to tiled SDPA.
   - `HALO_GATED_RESIDUAL_KERNELS=0`: the gated residuals of Qwen3.8-Flash-Next.
   - `HALO_MUSE_GLIMMER_NORM_KERNELS=0`: the norms of Muse Glimmer's decoder layers.
+  - `HALO_SFT_FUSED_HEAD_LOSS=0`: the head and loss kernel of a single-GPU SFT
+    run with a frozen head, which goes back to full logits.
   - `HALO_FLEX_SLIDING=0` on every rank: FlexAttention on SDPA runs of
     sliding-window models such as Gemma 4 and Step-3.7. A `full_determinism`
     run of such a model on more than one GPU needs it too.

@@ -21,6 +21,7 @@ from datasets import fingerprint as hf_fingerprint
 from multiprocess.reduction import ForkingPickler
 from trl.data_utils import _pack_bfd, _pack_wrapped
 
+from halo.data.pipeline.forked_tables import build_tables_in_forks, supports_forked_tables
 from halo.data.pipeline.map_cache_key import (
     map_cache_file_name,
     packed_cache_file_name,
@@ -479,6 +480,12 @@ def _pack_batches(batch_starts: pa.Table, rows: Dataset, seq_length: int, strate
     return pa.concat_tables([packer(rows[start : start + _PACK_BATCH_ROWS], seq_length) for start in starts])
 
 
+def _pack_batch(batch: int, *, rows: Dataset, seq_length: int, strategy: str) -> pa.Table:
+    """Packed rows of the ``batch``-th ``_PACK_BATCH_ROWS``-row batch of ``rows``."""
+    start = batch * _PACK_BATCH_ROWS
+    return _TRL_PACKERS[strategy](rows[start : start + _PACK_BATCH_ROWS], seq_length)
+
+
 def coordinated_pack(
     dataset: Dataset,
     seq_length: int,
@@ -486,9 +493,10 @@ def coordinated_pack(
     split: str = "train",
     num_proc: int = DATASET_NUM_PROC,
 ) -> Dataset:
-    """COLLECTIVE: TRL's ``pack_dataset`` into a deterministic cache file the other ranks reuse. Workers pack whole
-    batches, so rows match TRL's single-process pack at any worker count. The packed rows carry no ``attention_mask``:
-    the packing collator builds its own and drops it."""
+    """COLLECTIVE: TRL's ``pack_dataset`` into a deterministic cache file the other ranks reuse, or inside
+    :func:`scratch_dataset_maps` into its staging dir by forked workers. Workers pack whole batches, so rows match
+    TRL's single-process pack at any worker count. The packed rows carry no ``attention_mask``: the packing collator
+    builds its own and drops it."""
     if strategy not in _TRL_PACKERS:
         raise ValueError(f"Invalid packing strategy {strategy!r}: TRL packs with one of {sorted(_TRL_PACKERS)}.")
     operation_name = f"packing the {split} split"
@@ -512,9 +520,24 @@ def coordinated_pack(
             pack, batched=True, batch_size=1, remove_columns=["batch_start"], desc=operation_name, **operation_kwargs
         )
 
-    packed = coordinated_dataset_operation(
-        pack_rows, dataset=dataset, operation_name=operation_name, num_proc=num_proc, cache_file_name=cache_file_name
-    )
+    if _scratch_cache_dir is not None and supports_forked_tables() and len(dataset):
+        # Scratch rows are no rank's cache, so forked workers write them without a map's pool and cache naming.
+        pack_batch = functools.partial(
+            _pack_batch, rows=documents.with_format("arrow"), seq_length=seq_length, strategy=strategy
+        )
+        path_stem = os.path.join(_scratch_cache_dir, cache_file_name.removesuffix(".arrow"))
+        packed = run_load_rank_first(
+            functools.partial(build_tables_in_forks, pack_batch, len(batch_starts), num_proc, path_stem),
+            operation_name,
+        )
+    else:
+        packed = coordinated_dataset_operation(
+            pack_rows,
+            dataset=dataset,
+            operation_name=operation_name,
+            num_proc=num_proc,
+            cache_file_name=cache_file_name,
+        )
     # TRL's own restore: the input's format, its format columns joined by the ones the packer added.
     source_format = documents.format
     added = [name for name in packed.column_names if name not in documents.column_names]

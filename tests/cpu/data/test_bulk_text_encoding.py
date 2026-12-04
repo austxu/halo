@@ -1,0 +1,215 @@
+#!/usr/bin/env python
+"""The bulk text encoder (:mod:`halo.data.pipeline.text_encoding`, :mod:`halo.data.pipeline.bpe_pieces`) writes the
+rows of the per-row text map and its rejected-row filter, for the batch encoder and for piecewise BPE, and refuses
+every tokenizer whose pieces it cannot prove independent."""
+
+import dataclasses
+import re
+
+import numpy as np
+import pytest
+from datasets import Dataset
+from tokenizers import AddedToken, normalizers, pre_tokenizers
+from transformers import PreTrainedTokenizerFast
+
+from halo.data.pipeline import text_encoding
+from halo.data.pipeline.bpe_pieces import PieceEncoder, find_piece_split
+from halo.data.pipeline.forked_tables import supports_forked_tables
+from halo.data.pipeline.rejected_rows import is_valid_example
+from halo.data.pipeline.text_encoding import close_rows, encode_text_rows, supports_bulk_text_encoding
+from halo.data.pipeline.text_rows import build_text_row_processor
+from tests.common.whole_text_bpe import CORPUS, EDGE_TEXTS, build_whole_text_bpe, build_word_level_tokenizer
+
+pytestmark = pytest.mark.skipif(not supports_forked_tables(), reason="the platform cannot fork")
+
+_TOKENIZERS = {
+    "piecewise": lambda: build_whole_text_bpe(merges_across_spaces=False),
+    "piecewise_with_blockers": lambda: build_whole_text_bpe(merges_across_spaces=True),
+    "byte_fallback": lambda: build_whole_text_bpe(merges_across_spaces=False, byte_fallback=True),
+    "word_level": build_word_level_tokenizer,
+}
+_KNOBS = [
+    {"max_length": 4096, "append_eos": True, "truncate": False},
+    {"max_length": 9, "append_eos": True, "truncate": True},
+    {"max_length": 5, "append_eos": False, "truncate": True},
+    {"max_length": 5, "append_eos": False, "truncate": False},
+]
+
+
+def _row_map_rows(tokenizer, texts: list, **knobs) -> Dataset:
+    """What a bake did before: ``datasets``' map of the text row processor, then the rejected-row filter."""
+    process_row = build_text_row_processor(tokenizer=tokenizer, text_field="text", **knobs)
+    return Dataset.from_dict({"text": texts}).map(process_row, remove_columns=["text"]).filter(is_valid_example)
+
+
+def _texts() -> list:
+    return CORPUS[:6] + EDGE_TEXTS + CORPUS[:6] + EDGE_TEXTS[::-1]
+
+
+@pytest.mark.parametrize("name", _TOKENIZERS)
+@pytest.mark.parametrize("knobs", _KNOBS, ids=str)
+@pytest.mark.parametrize("num_proc", [1, 5])
+def test_rows_equal_the_row_map_and_filter(tmp_path, name, knobs, num_proc) -> None:
+    tokenizer, texts = _TOKENIZERS[name](), _texts()
+    dataset = Dataset.from_dict({"id": list(range(len(texts))), "text": texts})
+    assert supports_bulk_text_encoding(tokenizer, dataset, "text")
+    assert (find_piece_split(tokenizer.backend_tokenizer) is not None) == (name != "word_level")
+    encoded = encode_text_rows(
+        dataset, tokenizer, text_field="text", num_proc=num_proc, path_stem=str(tmp_path / "rows"), **knobs
+    )
+    expected = _row_map_rows(tokenizer, texts, **knobs)
+    assert len(expected) > 20, "the texts must leave rows to compare"
+    assert encoded.to_list() == expected.to_list()
+    assert encoded.features == expected.features
+
+
+def test_a_selection_encodes_its_own_rows(tmp_path) -> None:
+    tokenizer, texts = build_whole_text_bpe(merges_across_spaces=False), _texts()
+    picked = list(range(len(texts) - 1, -1, -3))
+    dataset = Dataset.from_dict({"text": texts}).select(picked)
+    knobs = {"max_length": 4096, "append_eos": True, "truncate": False}
+    encoded = encode_text_rows(
+        dataset, tokenizer, text_field="text", num_proc=2, path_stem=str(tmp_path / "r"), **knobs
+    )
+    assert encoded.to_list() == _row_map_rows(tokenizer, [texts[row] for row in picked], **knobs).to_list()
+
+
+def test_only_rejected_rows_leave_an_empty_typed_dataset(tmp_path) -> None:
+    dataset = Dataset.from_dict({"text": ["", None, ""]})
+    encoded = encode_text_rows(
+        dataset,
+        build_word_level_tokenizer(),
+        text_field="text",
+        max_length=8,
+        append_eos=True,
+        truncate=True,
+        num_proc=2,
+        path_stem=str(tmp_path / "rows"),
+    )
+    assert len(encoded) == 0
+    assert encoded.column_names == ["input_ids", "attention_mask"]
+
+
+@pytest.mark.parametrize("cap", [None, 0, 1, 3, 50])
+@pytest.mark.parametrize("eos_id", [None, 7])
+def test_close_rows_matches_the_row_arithmetic(cap, eos_id) -> None:
+    generator = np.random.default_rng(0)
+    lengths = generator.integers(0, 9, size=200)
+    ids = generator.integers(10, 99, size=int(lengths.sum()))
+    rows, start = [], 0
+    for length in lengths.tolist():
+        row = ids[start : start + length].tolist()
+        start += length
+        row = (row if cap is None else row[:cap]) + ([] if eos_id is None else [eos_id])
+        if row:
+            rows.append(row)
+    closed, kept = close_rows(ids, lengths, cap, eos_id)
+    assert kept.tolist() == list(map(len, rows))
+    assert closed.tolist() == [token for row in rows for token in row]
+
+
+def test_the_careful_cut_keeps_a_token_spanning_a_space_whole() -> None:
+    """``>▁</`` is one token, so ``> </`` must not be cut after ``>``; the plain cut would give other ids."""
+    backend = build_whole_text_bpe(merges_across_spaces=False).backend_tokenizer
+    split = find_piece_split(backend)
+    assert split.needs_care.pattern == "[>]▁"
+    whole = backend.encode("a> </b", add_special_tokens=False).ids
+    assert backend.token_to_id(">▁</") in whole
+    ids, lengths = PieceEncoder(backend, split).encode(["a b", "a> </b"])
+    assert ids[lengths[0] :].tolist() == whole
+
+
+def test_a_wrong_split_raises_on_the_first_text() -> None:
+    backend = build_whole_text_bpe(merges_across_spaces=False).backend_tokenizer
+    careless = dataclasses.replace(find_piece_split(backend), needs_care=None)
+    with pytest.raises(RuntimeError, match="Piecewise BPE encoding disagrees"):
+        PieceEncoder(backend, careless).encode(["a> </b"])
+
+
+def test_an_encoder_off_the_tokenizer_call_is_not_used(tmp_path, monkeypatch) -> None:
+    tokenizer = build_whole_text_bpe(merges_across_spaces=False)
+    careless = dataclasses.replace(find_piece_split(tokenizer.backend_tokenizer), needs_care=None)
+    monkeypatch.setattr(text_encoding, "find_piece_split", lambda backend: careless)
+    # PieceEncoder checks only the first text of a call, so the second reaches the comparison with the call.
+    dataset = Dataset.from_dict({"text": ["the dog", "a> </b"]})
+    encoded = encode_text_rows(
+        dataset,
+        tokenizer,
+        text_field="text",
+        max_length=64,
+        append_eos=True,
+        truncate=False,
+        num_proc=2,
+        path_stem=str(tmp_path / "rows"),
+    )
+    assert encoded is None
+    assert not list(tmp_path.iterdir()), "nothing is written before the comparison"
+
+
+def _with(change) -> PreTrainedTokenizerFast:
+    tokenizer = build_whole_text_bpe(merges_across_spaces=False)
+    change(tokenizer.backend_tokenizer)
+    return tokenizer
+
+
+def _set(name: str, value):
+    return lambda backend: setattr(backend, name, value)
+
+
+@pytest.mark.parametrize(
+    "tokenizer",
+    [
+        build_word_level_tokenizer(),
+        build_whole_text_bpe(merges_across_spaces=False, dropout=0.1),
+        build_whole_text_bpe(merges_across_spaces=False, ignore_merges=True),
+        build_whole_text_bpe(merges_across_spaces=False, end_of_word_suffix="</w>"),
+        _with(_set("normalizer", normalizers.NFKC())),
+        _with(_set("normalizer", normalizers.Sequence([normalizers.Replace(" ", "▁")]))),
+        _with(_set("normalizer", normalizers.Replace(" ", "▁▁"))),
+        _with(_set("pre_tokenizer", pre_tokenizers.Whitespace())),
+        _with(_set("pre_tokenizer", pre_tokenizers.Split("▁", "merged_with_previous"))),
+        _with(lambda backend: backend.add_tokens([AddedToken("fox", normalized=True)])),
+    ],
+    ids=[
+        "word_level",
+        "dropout",
+        "ignore_merges",
+        "end_of_word_suffix",
+        "other_normalizer",
+        "normalizer_sequence",
+        "two_character_replacement",
+        "working_pre_tokenizer",
+        "split_on_the_delimiter",
+        "normalized_added_token",
+    ],
+)
+def test_no_piece_split_where_pieces_are_not_provably_independent(tokenizer) -> None:
+    assert find_piece_split(tokenizer.backend_tokenizer) is None
+
+
+def test_blockers_are_the_characters_before_a_space_inside_a_token() -> None:
+    backend = build_whole_text_bpe(merges_across_spaces=True).backend_tokenizer
+    held = {token[at - 1] for token in backend.get_vocab() for at in range(1, len(token)) if token[at] == "▁"} - {"▁"}
+    assert len(held) > 1, "the trained vocabulary must hold several such tokens"
+    pattern = find_piece_split(backend).needs_care.pattern
+    assert set(re.sub(r"\\(.)", r"\1", pattern[1 : pattern.rindex("]")])) == held
+
+
+class _RewritingTokenizer(PreTrainedTokenizerFast):
+    def _encode_plus(self, text, *args, **kwargs):
+        return super()._encode_plus(text.upper(), *args, **kwargs)
+
+
+def test_only_a_stock_call_path_and_a_string_column_are_supported() -> None:
+    tokenizer = build_word_level_tokenizer()
+    texts = Dataset.from_dict({"text": ["the dog"], "n": [1], "parts": [["the", "dog"]]})
+    assert supports_bulk_text_encoding(tokenizer, texts, "text")
+    assert not supports_bulk_text_encoding(tokenizer, texts, "n")
+    assert not supports_bulk_text_encoding(tokenizer, texts, "parts")
+    assert not supports_bulk_text_encoding(tokenizer, texts, "missing")
+    rewriting = _RewritingTokenizer(tokenizer_object=tokenizer.backend_tokenizer, eos_token="<eos>")
+    assert not supports_bulk_text_encoding(rewriting, texts, "text")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

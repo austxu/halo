@@ -11,10 +11,13 @@ import numpy as np
 from tokenizers import Tokenizer
 from tokenizers.models import BPE
 
+# The width ``datasets`` stores a map's ``input_ids`` at.
+TOKEN_ID_DTYPE = np.dtype(np.int32)
 # Distinct pieces a worker remembers before it starts over, which bounds its memory on a corpus of any size.
 _MEMO_PIECES = 1 << 20
 # The token a BPE model with ``byte_fallback`` emits for one byte of a character outside its vocabulary.
 _BYTE_TOKEN_END = re.compile(r"<0x[0-9A-Fa-f]{2}>$")
+_ID_CODE = TOKEN_ID_DTYPE.char
 
 
 @dataclass(frozen=True)
@@ -119,14 +122,14 @@ class PieceEncoder:
     def __init__(self, backend: Tokenizer, split: PieceSplit) -> None:
         self._backend = backend
         self._split = split
-        self._memo: dict[str, bytes] = {}
+        self._memo: dict[str, bytes] = {}  # a piece's ids as TOKEN_ID_DTYPE bytes
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, np.ndarray]:
         """The ids of every text end to end, and each text's count."""
         pieces = [self._cut(text) for text in texts]
         model, memo = self._backend.model, self._memo
         for piece in set().union(*(cut for cut in pieces if cut is not None)) - memo.keys():
-            memo[piece] = array("q", [token.id for token in model.tokenize(piece)]).tobytes()
+            memo[piece] = array(_ID_CODE, [token.id for token in model.tokenize(piece)]).tobytes()
         rows = [
             self._encode_whole(text) if cut is None else b"".join(map(memo.__getitem__, cut))
             for text, cut in zip(texts, pieces, strict=True)
@@ -134,8 +137,8 @@ class PieceEncoder:
         self._verify_first(texts, pieces, rows)
         if len(memo) > _MEMO_PIECES:
             memo.clear()
-        lengths = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows)) // 8
-        return np.frombuffer(b"".join(rows), dtype=np.int64), lengths
+        lengths = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows)) // TOKEN_ID_DTYPE.itemsize
+        return np.frombuffer(b"".join(rows), dtype=TOKEN_ID_DTYPE), lengths
 
     def _cut(self, text: str) -> list[str] | None:
         """The pieces of ``text``, None for a text an added token may match."""
@@ -148,7 +151,7 @@ class PieceEncoder:
         return split.pieces.findall(normalized)
 
     def _encode_whole(self, text: str) -> bytes:
-        return array("q", self._backend.encode_batch_fast([text], add_special_tokens=False)[0].ids).tobytes()
+        return array(_ID_CODE, self._backend.encode_batch_fast([text], add_special_tokens=False)[0].ids).tobytes()
 
     def _verify_first(self, texts: list[str], pieces: list[list[str] | None], rows: list[bytes]) -> None:
         for text, cut, row in zip(texts, pieces, rows, strict=True):

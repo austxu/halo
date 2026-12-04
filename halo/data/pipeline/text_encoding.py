@@ -14,7 +14,7 @@ from datasets import Dataset
 from tokenizers import Tokenizer
 from transformers import PreTrainedTokenizerBase, PreTrainedTokenizerFast
 
-from halo.data.pipeline.bpe_pieces import PieceEncoder, find_piece_split
+from halo.data.pipeline.bpe_pieces import TOKEN_ID_DTYPE, PieceEncoder, find_piece_split
 from halo.data.pipeline.forked_tables import build_tables_in_forks, supports_forked_tables
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ class BatchEncoder:
         encodings = self._backend.encode_batch_fast(texts, add_special_tokens=False)
         lengths = np.fromiter(map(len, encodings), dtype=np.int64, count=len(encodings))
         ids = itertools.chain.from_iterable(encoding.ids for encoding in encodings)
-        return np.fromiter(ids, dtype=np.int64, count=int(lengths.sum())), lengths
+        return np.fromiter(ids, dtype=TOKEN_ID_DTYPE, count=int(lengths.sum())), lengths
 
 
 def supports_bulk_text_encoding(tokenizer: PreTrainedTokenizerBase, dataset: Dataset, text_field: str) -> bool:
@@ -67,7 +67,7 @@ def close_rows(
         ids = ids[np.arange(ids.size) - np.repeat(starts, lengths) < np.repeat(kept, lengths)]
     if eos_id is not None:
         ends = np.cumsum(kept + 1)
-        closed = np.empty(int(ends[-1]) if ends.size else 0, dtype=np.int64)
+        closed = np.empty(int(ends[-1]) if ends.size else 0, dtype=ids.dtype)
         body = np.ones(closed.size, dtype=bool)
         body[ends - 1] = False
         closed[body] = ids
@@ -77,11 +77,12 @@ def close_rows(
 
 
 def _token_table(ids: np.ndarray, lengths: np.ndarray) -> pa.Table:
+    """The columns at the widths ``datasets`` gives them in a map's output: 32-bit ids, an 8-bit mask."""
     offsets = pa.array(np.concatenate(([0], np.cumsum(lengths))), type=pa.int32())
     return pa.table(
         {
-            "input_ids": pa.ListArray.from_arrays(offsets, pa.array(ids, type=pa.int64())),
-            "attention_mask": pa.ListArray.from_arrays(offsets, pa.array(np.ones(ids.size, dtype=np.int64))),
+            "input_ids": pa.ListArray.from_arrays(offsets, pa.array(ids)),
+            "attention_mask": pa.ListArray.from_arrays(offsets, pa.array(np.ones(ids.size, dtype=np.int8))),
         }
     )
 
@@ -94,7 +95,7 @@ def _encode_run(
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     start, end = int(bounds[run]), int(bounds[run + 1])
     kept = [text for text in texts.slice(start, end - start).to_pylist() if text]
-    ids, lengths = encoder.encode(kept) if kept else (np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64))
+    ids, lengths = encoder.encode(kept) if kept else (np.empty(0, dtype=TOKEN_ID_DTYPE), np.empty(0, dtype=np.int64))
     return _token_table(*close_rows(ids, lengths, cap, eos_id))
 
 

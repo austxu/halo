@@ -14,7 +14,8 @@ import pytest
 from datasets import Dataset
 from trl.data_utils import pack_dataset
 
-from halo.data.pipeline.coordinated_map import _TRL_PACKERS, coordinated_pack
+from halo.data.pipeline.coordinated_map import _TRL_PACKERS, coordinated_pack, scratch_dataset_maps
+from halo.data.pipeline.forked_tables import supports_forked_tables
 from halo.data.pipeline.map_cache_key import _RENDER_LIBRARY_VERSIONS, rank_stable_dataset_id, stamp_cache_key
 from halo.data.preprocessed.metadata import _PackingStrategy
 
@@ -126,6 +127,24 @@ def test_the_pack_is_trls_single_process_pack_at_any_worker_count(documents, tmp
         assert _rows(trl_columns) == _rows(reference), f"{strategy} at num_proc={num_proc} packed other rows than TRL"
         assert trl_columns.features == reference.features, f"{strategy} at num_proc={num_proc}: {packed.features}"
         assert packed.format["type"] == reference.format["type"], f"{strategy} at num_proc={num_proc}: {packed.format}"
+
+
+@pytest.mark.skipif(not supports_forked_tables(), reason="the platform cannot fork")
+@pytest.mark.parametrize("strategy", get_args(_PackingStrategy))
+@pytest.mark.parametrize("num_proc", [1, 2, 3])
+def test_a_scratch_pack_writes_the_cached_packs_rows(documents, tmp_path, strategy, num_proc):
+    """Inside ``scratch_dataset_maps`` forked workers pack instead of a ``datasets`` map: same rows, features and
+    format, written under the staging dir alone."""
+    cached = coordinated_pack(documents, _SEQ_LENGTH, strategy, num_proc=2)
+    cache_files = set(os.listdir(tmp_path / "cache"))
+    staging = tmp_path / "staging"
+    with scratch_dataset_maps(str(staging)):
+        packed = coordinated_pack(documents, _SEQ_LENGTH, strategy, num_proc=num_proc)
+        assert len(os.listdir(staging)) == num_proc, "one file per worker in the staging dir"
+        assert _rows(packed) == _rows(cached), f"{strategy} at num_proc={num_proc} packed other rows than the map"
+        assert packed.features == cached.features, f"{packed.features} != {cached.features}"
+        assert packed.format == cached.format
+    assert set(os.listdir(tmp_path / "cache")) == cache_files, "a scratch pack wrote the shared cache"
 
 
 def test_wrapped_rows_carry_the_lengths_of_their_documents(documents, tmp_path, monkeypatch):

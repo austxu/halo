@@ -1,0 +1,63 @@
+#!/usr/bin/env python
+"""``build_tables_in_forks`` (:mod:`halo.data.pipeline.forked_tables`): the rows come back in run order whichever
+worker built them, and a worker that raises or dies fails the call."""
+
+import os
+
+import pyarrow as pa
+import pytest
+
+from halo.data.pipeline.forked_tables import build_tables_in_forks, supports_forked_tables
+
+pytestmark = pytest.mark.skipif(not supports_forked_tables(), reason="the platform cannot fork")
+
+
+def _run_table(run: int) -> pa.Table:
+    """``run % 4`` rows, so some runs hold none; each row names its run and its place in it."""
+    rows = run % 4
+    return pa.table({"run": pa.array([run] * rows, pa.int64()), "place": pa.array(list(range(rows)), pa.int64())})
+
+
+@pytest.mark.parametrize("num_proc", [1, 3, 16])
+def test_rows_come_back_in_run_order(tmp_path, num_proc) -> None:
+    built = build_tables_in_forks(_run_table, 41, num_proc, str(tmp_path / "rows"))
+    expected = [(run, place) for run in range(41) for place in range(run % 4)]
+    assert list(zip(built["run"], built["place"], strict=True)) == expected
+    assert len(os.listdir(tmp_path)) == num_proc, "one file per worker"
+
+
+def test_runs_without_rows_keep_the_schema(tmp_path) -> None:
+    built = build_tables_in_forks(lambda run: _run_table(0), 5, 2, str(tmp_path / "rows"))
+    assert len(built) == 0
+    assert built.column_names == ["run", "place"]
+
+
+def _fail_on_seven(run: int) -> pa.Table:
+    if run == 7:
+        raise KeyError("run seven is broken")
+    return _run_table(run)
+
+
+def test_a_worker_exception_raises_with_its_traceback(tmp_path) -> None:
+    with pytest.raises(RuntimeError, match="run seven is broken"):
+        build_tables_in_forks(_fail_on_seven, 20, 4, str(tmp_path / "rows"))
+
+
+def _die_on_three(run: int) -> pa.Table:
+    if run == 3:
+        os._exit(9)
+    return _run_table(run)
+
+
+def test_a_dead_worker_raises(tmp_path) -> None:
+    with pytest.raises(RuntimeError, match="exited with code 9"):
+        build_tables_in_forks(_die_on_three, 20, 4, str(tmp_path / "rows"))
+
+
+def test_no_run_is_refused(tmp_path) -> None:
+    with pytest.raises(ValueError, match="at least one run"):
+        build_tables_in_forks(_run_table, 0, 4, str(tmp_path / "rows"))
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

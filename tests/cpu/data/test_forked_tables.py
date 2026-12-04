@@ -32,13 +32,10 @@ def _worker_table(run: int) -> pa.Table:
     return pa.table({"worker": [os.getpid()], "forked_by": [os.getppid()]})
 
 
-def test_the_workers_fork_one_another(tmp_path) -> None:
-    """Eight workers are three forks deep: only the first is this process's child, and four of them fork none."""
+def test_every_worker_is_forked_by_the_caller(tmp_path) -> None:
     built = build_tables_in_forks(_worker_table, 64, 8, str(tmp_path / "rows"))
-    forked_by = dict(zip(built["worker"], built["forked_by"], strict=True))
-    assert len(forked_by) == 8
-    assert list(forked_by.values()).count(os.getpid()) == 1
-    assert len(set(forked_by.values()) - {os.getpid()}) == 4
+    assert len(set(built["worker"])) == 8
+    assert set(built["forked_by"]) == {os.getpid()}
 
 
 def test_the_costliest_runs_are_taken_first(tmp_path) -> None:

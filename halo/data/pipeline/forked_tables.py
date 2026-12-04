@@ -1,6 +1,6 @@
 """Arrow tables built by forked workers and read back in order: the workers share one counter into the schedule of
 runs, each appends the table of every run it takes to its own Arrow file, and the parent memory-maps the tables in run
-order. The workers fork one another, so the last of them starts after a few forks, not one per worker."""
+order."""
 
 import multiprocessing
 import traceback
@@ -49,32 +49,6 @@ def _write_runs(
     report.send((written, failure))
 
 
-def _branch_out(
-    build_table: Callable[[int], pa.Table],
-    schedule: Sequence[int],
-    next_run: Synchronized,
-    paths: Sequence[str],
-    reports: Sequence[Connection],
-    first: int,
-    last: int,
-) -> None:
-    """Worker ``first``, once it has forked a branch for the later half of workers ``first`` to ``last`` until it
-    stands alone: sixteen workers are then four forks deep, where a fork of a large parent is the slow step."""
-    context = multiprocessing.get_context("fork")
-    branches = []
-    while last - first > 1:
-        middle = (first + last + 1) // 2
-        branch = context.Process(
-            target=_branch_out, args=(build_table, schedule, next_run, paths, reports, middle, last)
-        )
-        branch.start()
-        branches.append(branch)
-        last = middle
-    _write_runs(build_table, schedule, next_run, paths[first], reports[first])
-    for branch in branches:
-        branch.join()
-
-
 def _ordered_table(paths: list[str], written: list[list[tuple[int, int]]], runs: int) -> Table:
     """The rows of every run in run order, as slices of the workers' memory-mapped files."""
     slices: list[Table | None] = [None] * runs
@@ -113,9 +87,14 @@ def build_tables_in_forks(
     next_run = context.Value("q", 0)
     paths = [f"{path_stem}-{worker:05d}.arrow" for worker in range(max(1, min(num_proc, runs)))]
     receivers, senders = zip(*(context.Pipe(duplex=False) for _ in paths), strict=True)
-    root = context.Process(target=_branch_out, args=(build_table, schedule, next_run, paths, senders, 0, len(paths)))
+    workers = [
+        context.Process(target=_write_runs, args=(build_table, schedule, next_run, path, send))
+        for path, send in zip(paths, senders, strict=True)
+    ]
     try:
-        root.start()
+        # One after another from this process: a worker starts on its runs the moment it is forked.
+        for worker in workers:
+            worker.start()
         for send in senders:
             send.close()
         written = []
@@ -131,7 +110,9 @@ def build_tables_in_forks(
         # A worker a failure leaves running takes no further run, and ends with the one it is building.
         with next_run.get_lock():
             next_run.value = len(schedule)
-        root.join()
+        for worker in workers:
+            if worker.pid is not None:
+                worker.join()
         raise
     # Every worker has closed its file and reported; none is waited for, since a large process takes its time to exit.
     return Dataset(_ordered_table(paths, written, runs))

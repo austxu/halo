@@ -26,20 +26,26 @@ def _rotary_kernel(
     # ``cos`` and ``sin`` hold one row per position, shared by the heads and, with one batch row, by the batch.
     angle = ((row // heads) % positions) * (2 * half) + column
     dtype = out_ptr.dtype.element_ty
-    x_low = tl.load(x_ptr + low, mask=in_pair, other=0.0).to(tl.float32)
-    x_high = tl.load(x_ptr + low + half, mask=in_pair, other=0.0).to(tl.float32)
-    cos_low = tl.load(cos_ptr + angle, mask=in_pair, other=0.0).to(tl.float32)
-    cos_high = tl.load(cos_ptr + angle + half, mask=in_pair, other=0.0).to(tl.float32)
-    sin_low = tl.load(sin_ptr + angle, mask=in_pair, other=0.0).to(tl.float32)
-    sin_high = tl.load(sin_ptr + angle + half, mask=in_pair, other=0.0).to(tl.float32)
+    # fp32 products are exact only in fp64, where no fused multiply-add can skip their rounding.
+    wide = tl.float64 if dtype == tl.float32 else tl.float32
+    x_low = tl.load(x_ptr + low, mask=in_pair, other=0.0).to(wide)
+    x_high = tl.load(x_ptr + low + half, mask=in_pair, other=0.0).to(wide)
+    cos_low = tl.load(cos_ptr + angle, mask=in_pair, other=0.0).to(wide)
+    cos_high = tl.load(cos_ptr + angle + half, mask=in_pair, other=0.0).to(wide)
+    sin_low = tl.load(sin_ptr + angle, mask=in_pair, other=0.0).to(wide)
+    sin_high = tl.load(sin_ptr + angle + half, mask=in_pair, other=0.0).to(wide)
+    straight_low = (x_low * cos_low).to(dtype).to(wide)
+    straight_high = (x_high * cos_high).to(dtype).to(wide)
+    # Each crossed product is negated after its rounding: the compiler folds a bare rounded product into the sum
+    # unrounded, which tests/gpu/kernels/test_rotary_embedding_kernel.py would show as a bit off the eager ops.
     if SIGN > 0:
-        cross_low = -((x_high * sin_low).to(dtype).to(tl.float32))
-        cross_high = (x_low * sin_high).to(dtype).to(tl.float32)
+        out_low = straight_low + -((x_high * sin_low).to(dtype).to(wide))
+        out_high = straight_high - -((x_low * sin_high).to(dtype).to(wide))
     else:
-        cross_low = (x_high * sin_high).to(dtype).to(tl.float32)
-        cross_high = -((x_low * sin_low).to(dtype).to(tl.float32))
-    tl.store(out_ptr + low, ((x_low * cos_low).to(dtype).to(tl.float32) + cross_low).to(dtype), mask=in_pair)
-    tl.store(out_ptr + low + half, ((x_high * cos_high).to(dtype).to(tl.float32) + cross_high).to(dtype), mask=in_pair)
+        out_low = straight_low - -((x_high * sin_high).to(dtype).to(wide))
+        out_high = straight_high + -((x_low * sin_low).to(dtype).to(wide))
+    tl.store(out_ptr + low, out_low.to(dtype), mask=in_pair)
+    tl.store(out_ptr + low + half, out_high.to(dtype), mask=in_pair)
 
 
 def _launch(states: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, sign: int) -> torch.Tensor:

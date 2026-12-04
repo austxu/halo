@@ -12,13 +12,11 @@ from transformers import Qwen3Config
 from transformers.pytorch_utils import Conv1D
 
 from halo.model_loading import model_preparation
-from halo.models import lora_update
 from halo.models.lora_update import fusable_adapters, patch_lora_linear_forward, uses_fused_lora_update
 from tests.common.numerics import fro_rel_err
 
 KNOB = "HALO_LORA_FUSED_UPDATE"
 INPUT_GRADIENT_KNOB = "HALO_LORA_FUSED_INPUT_GRADIENT"
-MASK_KNOB = "HALO_LORA_MASK_KERNEL"
 IN, OUT, RANK = 12, 10, 4
 
 
@@ -160,14 +158,11 @@ def test_one_node_gives_the_input_a_single_gradient(monkeypatch, dropout):
 
 
 def test_one_node_without_its_mask_fails_the_comparison(monkeypatch):
-    masked_scale = lora_update.masked_scale
-    monkeypatch.setattr(lora_update, "masked_scale", lambda values, mask, scale, inplace: values.mul_(scale))
+    backward = torch.ops.aten.native_dropout_backward
+    monkeypatch.setattr(torch.ops.aten, "native_dropout_backward", lambda grad, mask, scale: grad * scale)
     with pytest.raises(AssertionError):
         _assert_matches_pefts(_frozen_base_layer(0.3), _input(2, 5))
-    monkeypatch.setattr(lora_update, "masked_scale", masked_scale)
-    _assert_matches_pefts(_frozen_base_layer(0.3), _input(2, 5))
-    monkeypatch.setenv(MASK_KNOB, "0")
-    monkeypatch.setattr(lora_update, "masked_scale", None)
+    monkeypatch.setattr(torch.ops.aten, "native_dropout_backward", backward)
     _assert_matches_pefts(_frozen_base_layer(0.3), _input(2, 5))
 
 

@@ -4,7 +4,7 @@ metrics, folded across the world once per log."""
 import inspect
 import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
@@ -27,6 +27,7 @@ from halo.models.gradient_checkpointing import (
     recompute_plan,
     uses_selective_recompute,
 )
+from halo.models.host_weights import idle_weights_on_host
 from halo.models.introspection.unwrapping import base_transformers_model
 from halo.models.moe.balancing import expert_load_token_weights
 from halo.models.moe.config_fields import require_router_aux_loss_coef
@@ -215,20 +216,25 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
     def train(self, *args, **kwargs):
         self._fused_head = self._resolve_fused_head()
         self._selective_recompute = self._uses_selective_recompute()
-        if self._selective_recompute:
-            # A replayed GEMM is cached in the scope its checkpoint's two passes share.
-            enable_scoped_gradient_checkpointing(
-                self.model, gradient_checkpointing_kwargs=self.args.gradient_checkpointing_kwargs or {}
-            )
-        if not uses_trainable_parameter_list() or get_global_world_size() != 1:
+        with ExitStack() as held:
+            if self._selective_recompute:
+                # A replayed GEMM is cached in the scope its checkpoint's two passes share.
+                enable_scoped_gradient_checkpointing(
+                    self.model, gradient_checkpointing_kwargs=self.args.gradient_checkpointing_kwargs or {}
+                )
+                # The plan spends device memory. A media tower coming back mid-step takes what the step had planned
+                # with, so that step spends nothing.
+                held.enter_context(
+                    idle_weights_on_host(
+                        self.model, on_media_restore=lambda: recompute_plan.begin_step(0, self.accelerator.device)
+                    )
+                )
+            if uses_trainable_parameter_list() and get_global_world_size() == 1:
+                # The loop's three walks over every module per step cost a LoRA step on short rows a tenth of its time.
+                self._trainable_parameters = []
+                held.callback(setattr, self, "_trainable_parameters", None)
+                held.enter_context(_train_mode_held(self.model, self._trainable_parameters))
             return super().train(*args, **kwargs)
-        # The loop's three walks over every module per step cost a LoRA step on short rows a tenth of its time.
-        self._trainable_parameters = []
-        try:
-            with _train_mode_held(self.model, self._trainable_parameters):
-                return super().train(*args, **kwargs)
-        finally:
-            self._trainable_parameters = None
 
     def training_step(self, model, inputs, num_items_in_batch=None):
         if self._trainable_parameters is not None and not self._trainable_parameters:

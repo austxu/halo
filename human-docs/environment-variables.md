@@ -95,6 +95,8 @@ the default.
     run with a frozen head, which goes back to full logits.
   - `HALO_SELECTIVE_RECOMPUTE=0`: the memory a single-GPU SFT run spends on
     skipping checkpoint recompute.
+  - `HALO_HOST_MEDIA_TOWERS=0`: the frozen vision layers that a single-GPU SFT
+    run moves to host memory. Set it for a dataset with images.
   - `HALO_SFT_TRAINABLE_PARAMETER_LIST=0`: a single-GPU SFT run's clip and
     gradient reset over its trainable parameters only. Set it if the run
     unfreezes a parameter after its first step.

@@ -348,6 +348,17 @@ On the Muse Glimmer 30B LoRA reference row on one H100, behind the [head cross-e
 
 `tests/cpu/models/test_selective_recompute.py` holds the plan against scripted device memory (the measured step, the ramp, replay by width, an overrun, a larger step) and holds a planned step of a tiny LoRA Muse Glimmer to the plain step's loss and gradients, counting layer runs and frozen products. `tests/gpu/models/test_lora_fused_update.py` holds the replayed update on CUDA.
 
+### Media tower layers held on the host
+
+What the plan spends is device memory, so a run it drives holds on the host the frozen media tower layers a text-only step never calls (`idle_weights_on_host`, `halo/models/host_weights.py`), for the length of `train()`:
+
+- **What moves.** Each outermost `nn.ModuleList` inside a tower or projector that `media_module_names` (`halo/models/introspection/module_tree.py`) finds and that trains nothing: 3.4 GiB of vision layers on Muse Glimmer 30B, which raised the reference row's throughput by 2% to 3.5% at 2,048 tokens and above.
+- **A media row.** The first call of a tower moves its stacks back for the rest of the run and logs a warning; the plan spends nothing in that step, which had measured its free memory without them. `HALO_HOST_MEDIA_TOWERS=0` holds them on the device from the start, which a run with media rows should set.
+- **Never moved.** The model's first parameter, which `model.device` reads; a tower with a trainable parameter or an adapter; anything on a device that is not CUDA.
+- **Cost.** The moved bytes in host memory, and parameters on two devices while `train()` runs. Every stack is back on its device when `train()` returns.
+- **Not done: the input embedding.** Looking a frozen, untied embedding table up on the host frees 2.5 GiB more on Muse Glimmer 30B and measured 8% to 11% slower at every point of 2,048 tokens and above: the module's norm then runs on the CPU and each step waits for the device.
+- **Tests.** `tests/cpu/models/test_host_weights.py` holds which stacks are chosen; `tests/gpu/models/test_host_weights.py` holds the moves, the restore on a media call and the knob.
+
 ## Measured cost
 
 Both tables measured on the Blackwell image, Halo 1.1.0 or earlier.

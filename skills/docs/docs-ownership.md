@@ -161,6 +161,7 @@ changes.
 | `halo/data/sources/{token_shards,token_mix}.py`, `halo/callbacks/token_mix_checkpoint.py`, the `token_sources` path of `scripts/training/sft.py` and `halo/entrypoints/data_setup.py` | `agent-docs/training-methods/pretraining.md`, `agent-docs/data/dataset-formats.md` (the folder layout), `agent-docs/reference/configuration-reference.md`, `human-docs/data.md` |
 | `halo/data/chat_render.py`, `halo/model_loading/tokenizer_backend.py` | `agent-docs/data/dataset-formats.md`, `agent-docs/data/dataset-preparation.md`; the final-turn close also `agent-docs/data/collators.md` |
 | `halo/data/render_columns.py` | `agent-docs/data/dataset-formats.md` |
+| `halo/data/pipeline/{text_encoding,bpe_pieces,forked_tables}.py` | `agent-docs/data/dataset-preparation.md` |
 | `halo/data/pipeline/vlm_rows.py` | `agent-docs/data/dataset-formats.md`, `agent-docs/models/README.md` |
 | `halo/data/deduplication.py` | `agent-docs/reference/scripts-reference.md` |
 

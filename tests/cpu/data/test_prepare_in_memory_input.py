@@ -44,7 +44,7 @@ def test_the_tool_cuts_its_test_split_from_it(flat_parquet, tmp_path) -> None:
     )
     cached = load_dataset_from_source(flat_parquet)["train"]
     assert {name: len(split) for name, split in splits.items()} == {"train": 40, "test": 10}
-    assert sorted(splits["train"]["id"] + splits["test"]["id"]) == cached["id"]
+    assert sorted([*splits["train"]["id"], *splits["test"]["id"]]) == list(cached["id"])
 
 
 def test_a_file_past_the_memory_share_is_left_to_the_cached_loader(flat_parquet, monkeypatch) -> None:

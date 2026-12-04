@@ -265,7 +265,7 @@ A second run to an output exits before the input loads while another bakes it wi
 (the lock sits beside the scratch directory). Bakes of one output from hosts with different caches are not
 serialized.
 
-Each tokenize, filter, label and pack step writes a full copy of the corpus. The tool writes them to a
+Each tokenize, filter, label and pack step writes a full copy of the corpus (a raw-text bake writes fewer, below). The tool writes them to a
 scratch directory under `HF_DATASETS_CACHE`, removed when the bake ends, so peak disk there is those
 copies, plus the baked dataset for an S3 or Hub output. The directory is named after `--output`, so a rerun to the same
 output first removes the copies a killed bake left there. Completion-only labels are stored at the integer
@@ -274,6 +274,18 @@ width of `input_ids` (`int32`).
 A map's callable is pickled once per map, not per worker task (`_PickledOnceCallable`,
 `halo/data/pipeline/coordinated_map.py`), so a 190-worker bake of `HuggingFaceH4/ultrachat_200k` takes 69 s as chat
 rows and 50 s as packed text.
+
+Raw-text rows (`--mode text` under a fast tokenizer) skip the row map and its filter. `--num_proc` forked
+workers encode runs of rows and write the kept rows as Arrow (`halo/data/pipeline/text_encoding.py`), giving the
+ids, column widths and row order of the map. The first rows are compared with the tokenizer's own call before a
+worker starts, and a mismatch falls back to the map with a warning. The workers call the tokenizer's Rust batch
+encoder. Where a BPE tokenizer hands its model whole texts (no pre-tokenizer, as Gemma's does), they encode each
+text word by word and remember every word's ids (`halo/data/pipeline/bpe_pieces.py`): a text is cut only where
+no vocabulary token spans the cut, so the ids cannot change, and each worker checks one text of every run against
+the stock encoder. With `--pack_sequences` and an EOS on every row the same workers pack each 1000-row batch as
+they encode it, so the bake writes the packed rows alone and logs one `tokenizing and packing` stage. A local
+flat `.parquet` input that fits in an eighth of the free host RAM is read into memory instead of copied into the
+`datasets` cache, while the tokenizer loads.
 
 The pack runs on the `--num_proc` workers too. TRL packs each 1000-row batch on its own, so every worker
 packs whole batches and the artifact holds the same rows at any worker count. Packed rows store no

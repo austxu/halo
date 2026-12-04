@@ -278,8 +278,7 @@ rows and 50 s as packed text.
 Raw-text rows (`--mode text` under a fast BPE, WordPiece or WordLevel tokenizer) skip the row map and its filter.
 `--num_proc` forked workers encode runs of rows and write the kept rows as Arrow
 (`halo/data/pipeline/text_encoding.py`), giving the ids, column widths and row order of the map. The first rows are
-compared with the tokenizer's own call while the workers fork, and a mismatch ends them before a row is encoded
-and falls back to the map with a warning.
+compared with the tokenizer's own call before a worker starts, and a mismatch falls back to the map with a warning.
 A Unigram tokenizer (T5, XLM-R) keeps the map: a map worker holds a pickled copy whose scores differ in their last
 bit, so its ties can break another way than in a forked worker.
 
@@ -291,9 +290,8 @@ vocabulary token spans the cut, so the ids cannot change, and each worker checks
 the stock encoder. On one core this is about 4 times the tokenizer's own call for these tokenizers and 1.1 to 1.5
 times for one that pre-tokenizes, where the Rust encoder already caches words.
 
-With `--pack_sequences` and an EOS on every row the same workers pack as they encode, so the bake writes the packed
-rows alone and logs one `tokenizing and packing` stage. A worker leaves the rows of its run in a scratch file, and
-the worker whose run fills a 1000-row batch last packs that batch, so the runs stay as small as an unpacked bake's.
+With `--pack_sequences`, an EOS on every row and at least four 1000-row batches per worker, the same workers pack
+each batch as they encode it, so the bake writes the packed rows alone and logs one `tokenizing and packing` stage.
 A local flat `.parquet` input that fits in an eighth of the free host RAM is read into memory instead of copied
 into the `datasets` cache, while the tokenizer loads.
 

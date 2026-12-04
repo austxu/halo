@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """``build_tables_in_forks`` (:mod:`halo.data.pipeline.forked_tables`): the rows come back in run order whichever
-worker built them, a worker that raises or dies fails the call, and the workers fork before the parent prepares."""
+worker built them, and a worker that raises or dies fails the call."""
 
 import os
 import time
@@ -55,40 +55,6 @@ def test_runs_without_rows_keep_the_schema(tmp_path) -> None:
     built = build_tables_in_forks(lambda run: _run_table(0), 5, 2, str(tmp_path / "rows"))
     assert len(built) == 0
     assert built.column_names == ["run", "place"]
-
-
-late: list[str] = []
-
-
-def _offset_runs(offset: int):
-    return lambda run: pa.table({"run": [run + offset], "late": [len(late)]})
-
-
-def test_the_workers_fork_while_the_parent_prepares(tmp_path) -> None:
-    """Each worker takes the prepared value over its pipe: what the parent set while preparing never reached it."""
-
-    def prepare() -> int:
-        late.append("set after the fork")
-        return 100
-
-    try:
-        built = build_tables_in_forks(_offset_runs, 12, 4, str(tmp_path / "rows"), prepare=prepare)
-    finally:
-        late.clear()
-    assert built["run"] == list(range(100, 112))
-    assert set(built["late"]) == {0}
-
-
-def test_nothing_prepared_builds_nothing(tmp_path) -> None:
-    assert build_tables_in_forks(_offset_runs, 12, 4, str(tmp_path / "rows"), prepare=lambda: None) is None
-
-
-def test_a_failed_preparation_raises_and_ends_the_workers(tmp_path) -> None:
-    def prepare() -> int:
-        raise KeyError("nothing to prepare")
-
-    with pytest.raises(KeyError, match="nothing to prepare"):
-        build_tables_in_forks(_offset_runs, 12, 4, str(tmp_path / "rows"), prepare=prepare)
 
 
 def _fail_on_seven(run: int) -> pa.Table:

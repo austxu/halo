@@ -5,11 +5,8 @@ Arrow. The rows are the ones the per-row text map and its rejected-row filter le
 import functools
 import itertools
 import logging
-import mmap
-import multiprocessing
 import os
 from collections.abc import Callable
-from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -19,7 +16,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import BPE, WordLevel, WordPiece
 from transformers import PreTrainedTokenizerBase, PreTrainedTokenizerFast
 
-from halo.data.pipeline.bpe_pieces import TOKEN_ID_DTYPE, PieceEncoder, PieceSplit, find_piece_split
+from halo.data.pipeline.bpe_pieces import TOKEN_ID_DTYPE, PieceEncoder, find_piece_split
 from halo.data.pipeline.forked_tables import build_tables_in_forks, supports_forked_tables
 
 logger = logging.getLogger(__name__)
@@ -106,75 +103,17 @@ def _encode_run(
     encoder,
     cap: int | None,
     eos_id: int | None,
-    batches: "_PackedBatches | None",
-) -> pa.Table | None:
-    """Rows ``bounds[run]`` to ``bounds[run + 1]`` as closed token rows; a null or empty text is a rejected row. With
-    ``batches`` the rows go to their batch, and the run that completes one returns it finished."""
+    finish_batch: Callable[[pa.Table], pa.Table] | None,
+) -> pa.Table:
+    """Rows ``bounds[run]`` to ``bounds[run + 1]`` as closed token rows, through ``finish_batch`` when given; a null
+    or empty text is a rejected row."""
     # A worker is one of the row's processes: the Rust encoder stays on its thread.
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     start, end = int(bounds[run]), int(bounds[run + 1])
     kept = [text for text in texts.slice(start, end - start).to_pylist() if text]
     ids, lengths = encoder.encode(kept) if kept else (np.empty(0, dtype=TOKEN_ID_DTYPE), np.empty(0, dtype=np.int64))
-    ids, lengths = close_rows(ids, lengths, cap, eos_id)
-    return _token_table(ids, lengths) if batches is None else batches.add(run, ids, lengths)
-
-
-class _PackedBatches:
-    """Batches of token rows that several runs fill, each run from whichever worker took it: a run leaves its rows
-    in memory the workers share, and the run that fills a batch last hands the whole batch to ``finish_batch``. Built
-    before the workers fork, with ``slots`` ids and row counts of room; a run past that room keeps a file instead."""
-
-    def __init__(
-        self, first_runs: np.ndarray, slots: int, path_stem: str, finish_batch: Callable[[pa.Table], pa.Table]
-    ) -> None:
-        context = multiprocessing.get_context("fork")
-        self._first_runs = first_runs
-        self._path_stem = path_stem
-        self._finish_batch = finish_batch
-        self._waiting = context.Array("q", np.diff(first_runs).tolist())
-        # Anonymous, so the forked workers map the same pages and only the ones written exist.
-        self._shared = mmap.mmap(-1, max(1, slots) * TOKEN_ID_DTYPE.itemsize)
-        self._slots = slots
-        self._taken = context.Value("q", 0)
-        # Per run: where its rows start in the shared memory (-1 in a file), its ids and its rows.
-        self._spans = context.Array("q", 3 * int(first_runs[-1]), lock=False)
-
-    def add(self, run: int, ids: np.ndarray, lengths: np.ndarray) -> pa.Table | None:
-        """The finished batch of ``run`` when its rows were the last the batch waited for, else None."""
-        size = ids.size + lengths.size
-        with self._taken.get_lock():
-            start = self._taken.value if self._taken.value + size <= self._slots else -1
-            self._taken.value += size if start >= 0 else 0
-        if start >= 0:
-            shared = np.frombuffer(
-                self._shared, dtype=TOKEN_ID_DTYPE, count=size, offset=start * TOKEN_ID_DTYPE.itemsize
-            )
-            shared[: ids.size], shared[ids.size :] = ids, lengths
-        else:
-            np.save(self._path(run), np.concatenate((ids, lengths.astype(ids.dtype))))
-        self._spans[3 * run : 3 * run + 3] = [start, ids.size, lengths.size]
-        batch = int(np.searchsorted(self._first_runs, run, side="right")) - 1
-        with self._waiting.get_lock():
-            self._waiting[batch] -= 1
-            if self._waiting[batch]:
-                return None
-        parts = [self._take(part) for part in range(int(self._first_runs[batch]), int(self._first_runs[batch + 1]))]
-        ids, lengths = (np.concatenate(column) for column in zip(*parts, strict=True))
-        return self._finish_batch(_token_table(ids, lengths))
-
-    def _take(self, run: int) -> tuple[np.ndarray, np.ndarray]:
-        start, ids, rows = self._spans[3 * run : 3 * run + 3]
-        if start >= 0:
-            kept = np.frombuffer(
-                self._shared, dtype=TOKEN_ID_DTYPE, count=ids + rows, offset=start * TOKEN_ID_DTYPE.itemsize
-            )
-        else:
-            kept = np.load(self._path(run))
-            os.remove(self._path(run))
-        return kept[:ids], kept[ids:]
-
-    def _path(self, run: int) -> str:
-        return f"{self._path_stem}-{run}.npy"
+    table = _token_table(*close_rows(ids, lengths, cap, eos_id))
+    return table if finish_batch is None else finish_batch(table)
 
 
 def _balanced_bounds(sizes: np.ndarray, runs: int) -> np.ndarray:
@@ -192,30 +131,14 @@ def _batch_bounds(sizes: np.ndarray, batch_rows: int) -> np.ndarray:
     return np.concatenate(([0], full, [sizes.size]))
 
 
-def _build_encoder(backend: Tokenizer, split: PieceSplit | None) -> "BatchEncoder | PieceEncoder":
-    return BatchEncoder(backend) if split is None else PieceEncoder(backend, split)
-
-
-def _find_checked_split(tokenizer: PreTrainedTokenizerBase, texts: pa.ChunkedArray) -> tuple[PieceSplit | None] | None:
-    """The tokenizer's :func:`find_piece_split` in a tuple, or None when the encoder it selects gives the first rows
-    other ids than the tokenizer's own call, the row map's."""
-    backend = tokenizer.backend_tokenizer
-    split = find_piece_split(backend)
-    logger.info(f"Text rows take the {'piecewise BPE' if split is not None else 'batch'} encoder")
+def _matches_tokenizer_call(tokenizer: PreTrainedTokenizerBase, encoder, texts: pa.ChunkedArray) -> bool:
+    """Whether ``encoder`` gives the first rows the ids of the tokenizer's own call, the row map's."""
     probe = [text for text in texts.slice(0, _PROBE_ROWS).to_pylist() if text]
     if not probe:
-        return (split,)
+        return True
     expected = [tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"] for text in probe]
-    ids, lengths = _build_encoder(backend, split).encode(probe)
-    matches = lengths.tolist() == list(map(len, expected)) and ids.tolist() == list(itertools.chain(*expected))
-    return (split,) if matches else None
-
-
-def _start_runs(
-    checked_split: tuple[PieceSplit | None], *, backend: Tokenizer, **run: Any
-) -> Callable[[int], pa.Table]:
-    """A worker's :func:`_encode_run`, on the encoder the parent found while the worker forked."""
-    return functools.partial(_encode_run, encoder=_build_encoder(backend, *checked_split), **run)
+    ids, lengths = encoder.encode(probe)
+    return lengths.tolist() == list(map(len, expected)) and ids.tolist() == list(itertools.chain(*expected))
 
 
 def encode_text_rows(
@@ -233,11 +156,11 @@ def encode_text_rows(
 ) -> Dataset | None:
     """``input_ids`` and ``attention_mask`` of every row of ``dataset`` with a non-empty text, in row order, built by
     ``num_proc`` workers into Arrow files under ``path_stem``: what the per-row text map and its rejected-row filter
-    produce. None when the encoder disagrees with the tokenizer's call on the first rows, before any row is encoded.
+    produce. None when the encoder disagrees with the tokenizer's call on the first rows, before anything is written.
     Call it where :func:`supports_bulk_text_encoding` holds.
 
-    With ``batch_rows`` the workers hand ``finish_batch`` those rows in batches of exactly that many, the last one the
-    rest, and write what it returns: the batches a ``datasets`` map of that batch size over the rows would see. That
+    With ``batch_rows`` a worker hands ``finish_batch`` those rows in batches of exactly that many, the last one the
+    rest, and writes what it returns: the batches a ``datasets`` map of that batch size over the rows would see. That
     needs an EOS on every row and at least one non-empty text, so the batches are known before any text is encoded."""
     if dataset._indices is not None:
         dataset = dataset.flatten_indices()
@@ -245,37 +168,29 @@ def encode_text_rows(
     # The call the row map makes: it leaves the backend's truncation, padding and special-token splitting as the
     # encoder must find them.
     tokenizer("", add_special_tokens=False, truncation=False)
+    backend = tokenizer.backend_tokenizer
+    split = find_piece_split(backend)
+    encoder = BatchEncoder(backend) if split is None else PieceEncoder(backend, split)
+    if not _matches_tokenizer_call(tokenizer, encoder, texts):
+        return None
     eos_id = tokenizer.eos_token_id if append_eos else None
     cap = None if not truncate else max_length if eos_id is None else max_length - 1
     sizes = pc.fill_null(pc.binary_length(texts), 0).to_numpy()
-    bounds, batches = _balanced_bounds(sizes, num_proc * _RUNS_PER_WORKER), None
     if batch_rows is None:
-        pass
+        bounds = _balanced_bounds(sizes, num_proc * _RUNS_PER_WORKER)
     elif eos_id is None or not sizes.any():
         raise ValueError("Batches of encoded rows need an EOS on every row and a non-empty text to hold.")
     else:
-        # Runs as fine as an unbatched call's, cut at the batches' bounds as well, so the workers end together however
-        # few the batches are.
-        batch_bounds = _batch_bounds(sizes, batch_rows)
-        bounds = np.union1d(batch_bounds, bounds)
-        # A token spans a byte or more of nearly any text, and every row adds an EOS and a count.
-        slots = int(sizes.sum()) + 2 * sizes.size
-        batches = _PackedBatches(np.searchsorted(bounds, batch_bounds), slots, path_stem, finish_batch)
-    logger.info(f"Encoding {len(texts)} texts in {len(bounds) - 1} runs on {num_proc} workers")
-    start_runs = functools.partial(
-        _start_runs,
-        backend=tokenizer.backend_tokenizer,
-        texts=texts,
-        bounds=bounds,
-        cap=cap,
-        eos_id=eos_id,
-        batches=batches,
+        bounds = _batch_bounds(sizes, batch_rows)
+    logger.info(
+        f"Encoding {len(texts)} texts in {len(bounds) - 1} runs on {num_proc} workers "
+        f"({'piecewise BPE' if split is not None else 'batch encoder'})"
+    )
+    build_run = functools.partial(
+        _encode_run, texts=texts, bounds=bounds, encoder=encoder, cap=cap, eos_id=eos_id, finish_batch=finish_batch
     )
     costs = np.add.reduceat(sizes, bounds[:-1]).tolist()
-    find_split = functools.partial(_find_checked_split, tokenizer, texts)
-    encoded = build_tables_in_forks(start_runs, len(bounds) - 1, num_proc, path_stem, costs, prepare=find_split)
-    if encoded is None:
-        return None
+    encoded = build_tables_in_forks(build_run, len(bounds) - 1, num_proc, path_stem, costs)
     if finish_batch is not None:
         return encoded
     # A map's output keeps its input's info and split, with the features of what it wrote.

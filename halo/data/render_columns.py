@@ -3,9 +3,11 @@
 from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
 
+import pyarrow as pa
+import pyarrow.compute as pc
 from datasets import Dataset, DatasetDict
 
-from halo.data.pipeline.coordinated_map import coordinated_filter
+from halo.data.pipeline.coordinated_map import coordinated_filter, restore_document_format
 from halo.data.pipeline.map_cache_key import carry_cache_key, stamp_cache_key
 from halo.data.sources.paths import TRAIN_TEST_SPLITS, eval_split_name
 from halo.data.vlm_detection import VLM_RAW_IMAGE_COLUMNS
@@ -55,8 +57,14 @@ def render_column_checks_across_ranks(path: str, *, sharded: bool) -> AbstractCo
     return barrier_on_exit(f"The render-column check of dataset {path}") if sharded else nullcontext()
 
 
+def has_conversation_rows(conversations: pa.ChunkedArray) -> pa.ChunkedArray:
+    """One mask over a batch of list-typed conversations: a row holds one unless its list is null or empty."""
+    return pc.fill_null(pc.greater(pc.list_value_length(conversations), 0), False)
+
+
 def filter_empty_conversations(dataset: Dataset, conversation_field: str, split_name: str) -> Dataset:
-    """A no-op when the field is absent; ``split_name`` keeps the train and test filter caches apart."""
+    """A no-op when the field is absent; ``split_name`` keeps the train and test filter caches apart. A list-typed
+    column is read as Arrow, a batch at a time; any other type (JSON text) row by row, decoded."""
     if conversation_field not in dataset.column_names:
         return dataset
 
@@ -65,13 +73,20 @@ def filter_empty_conversations(dataset: Dataset, conversation_field: str, split_
 
     # Unstamped, the cache name reads the file paths and row count, which an in-place re-save keeps.
     stamp_cache_key(dataset, dataset._fingerprint)
+    desc = f"filtering empty {conversation_field} ({split_name})"
+    stored = dataset.features.arrow_schema.field(conversation_field).type
+    if pa.types.is_list(stored) or pa.types.is_large_list(stored):
+        kept = coordinated_filter(
+            dataset.with_format("arrow"),
+            has_conversation_rows,
+            desc=desc,
+            num_proc=None,
+            input_columns=[conversation_field],
+            batched=True,
+        )
+        return restore_document_format(kept, dataset.format, kept.column_names)
     # num_proc=None avoids spawning processes during the distributed loading phase.
-    return coordinated_filter(
-        dataset,
-        has_valid_conversation,
-        desc=f"filtering empty {conversation_field} ({split_name})",
-        num_proc=None,
-    )
+    return coordinated_filter(dataset, has_valid_conversation, desc=desc, num_proc=None)
 
 
 def _alias_render_column(

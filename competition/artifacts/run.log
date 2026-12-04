@@ -71,15 +71,15 @@
 [compare] muse-glimmer-30b-sft-lora-1gpu seq 32k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/32768x1/head-2
 [compare] muse-glimmer-30b-sft-lora-1gpu seq 32k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/32768x1/head-3
 [compare] muse-glimmer-30b-sft-lora-1gpu seq 32k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/32768x1/base-3
-muse-glimmer-30b-sft-lora-1gpu: base 6fe2d75d1a09, head f6c928b6cc58
+muse-glimmer-30b-sft-lora-1gpu: base f954f04cc568, head 1489b2e2cd5b
 point                    base tokens/s/GPU   head tokens/s/GPU  speedup  base GiB  head GiB  checks
-seq 1k, batch 1                    1,552.2             1,926.9    1.241      61.1      61.1  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
-seq 1k, batch 6                    2,105.7             2,716.9    1.290      78.0      78.0  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
-seq 2k, batch 1                    1,988.2             2,747.7    1.382      64.4      64.4  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
-seq 2k, batch 3                    2,027.1             2,589.1    1.277      78.0      78.0  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
-seq 4k, batch 1                    2,221.4             2,917.4    1.313      71.2      71.2  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
-seq 8k, batch 1                          -                   -        -         -         -  does not fit on base and head
-seq 16k, batch 1                         -                   -        -         -         -  does not fit on base and head
+seq 1k, batch 1                    1,603.6             2,400.1    1.497      61.1      73.4  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 1k, batch 6                    2,130.8             3,473.9    1.630      78.0      74.7  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 2k, batch 1                    2,006.2             3,594.0    1.791      64.4      73.6  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 2k, batch 3                    2,089.7             3,437.7    1.645      78.0      74.7  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 4k, batch 1                    2,226.2             3,491.4    1.568      71.2      74.6  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 8k, batch 1                          -             3,311.0        -         -      74.8  does not fit on base
+seq 16k, batch 1                         -             3,067.5        -         -      75.1  does not fit on base
 seq 32k, batch 1                         -                   -        -         -         -  does not fit on base and head
-gain (geometric mean over 5 of 8 points): 1.300 (+30.0%, 5 points outside noise)
+gain (geometric mean over 5 of 8 points): 1.623 (+62.3%, 5 points outside noise)
 [compare] wrote /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/result.json

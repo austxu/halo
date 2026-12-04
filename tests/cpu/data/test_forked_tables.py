@@ -79,6 +79,17 @@ def test_changed_rows_are_no_saved_file(tmp_path, monkeypatch) -> None:
     assert not has_saved_rows(built), "a save would cut the rows into several files"
 
 
+def _late_rows(run: int) -> pa.Table:
+    time.sleep(0.3 * run)
+    return _run_table(run)
+
+
+def test_a_worker_whose_first_run_is_empty_is_read_once_it_has_rows(tmp_path) -> None:
+    """Its file holds no schema until the second run's rows are in it."""
+    built = build_tables_in_forks(_late_rows, 3, 1, str(tmp_path / "rows"))
+    assert built["run"] == [1, 2, 2]
+
+
 def test_runs_without_rows_keep_the_schema(tmp_path) -> None:
     built = build_tables_in_forks(lambda run: _run_table(0), 5, 2, str(tmp_path / "rows"))
     assert len(built) == 0

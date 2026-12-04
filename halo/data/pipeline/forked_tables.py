@@ -100,27 +100,28 @@ def _save_in_run_order(paths: list[str], receivers: list[Connection], runs: int,
     next_saved = 0
     while listening:
         for receive in wait(list(listening)):
-            worker = listening[receive]
             try:
                 report = receive.recv()
             except EOFError:
-                report = f"worker {worker} exited before it reported"
+                report = f"worker {listening[receive]} exited before it reported"
             if isinstance(report, tuple):
-                reported[report[0]] = (worker, report[1])
+                reported[report[0]] = (listening[receive], report[1])
             elif report is None:
                 del listening[receive]
             else:
                 raise RuntimeError(f"A forked table worker failed:\n{report}")
         while next_saved in reported:
             worker, rows = reported.pop(next_saved)
-            if worker not in readers:
-                readers[worker] = pa.ipc.open_stream(pa.OSFile(paths[worker]))
             if rows:
+                # A worker's file holds its schema once it holds a batch, or is closed.
+                if worker not in readers:
+                    readers[worker] = pa.ipc.open_stream(pa.OSFile(paths[worker]))
                 saved.add(pa.Table.from_batches([readers[worker].read_next_batch()]))
             next_saved += 1
     if next_saved < runs:
         raise RuntimeError(f"no worker reported run {next_saved} of {runs}: a worker died while it built it")
-    return next(iter(readers.values())).schema
+    # Every worker has closed its file, and the one that took the last run wrote a schema.
+    return pa.ipc.open_stream(pa.OSFile(paths[worker])).schema
 
 
 def has_saved_rows(rows: Dataset) -> bool:

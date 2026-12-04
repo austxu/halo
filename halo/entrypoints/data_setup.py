@@ -19,6 +19,7 @@ from halo.checkpoint.format import TRAINER_STATE_FILE
 from halo.config_validation import differs_from_default, reject_non_default_args, reject_unsupported_args
 from halo.data.collators.vlm import VLMDataCollator
 from halo.data.conversation import template_column_kwargs
+from halo.data.pipeline.chat_encoding import encode_chat_splits
 from halo.data.pipeline.coordinated_map import coordinated_map_and_filter, resolve_map_num_proc, run_load_rank_first
 from halo.data.pipeline.preferences import (
     drop_empty_reply_pairs_from_splits,
@@ -646,18 +647,29 @@ def prepare_chat_text_split(ds, tokenizer, args, training_config, model_config, 
     and generation configs name. ``desc`` keys the map's cache."""
     render_kwargs = text_render_kwargs(args)
     eos_token_ids = resolve_eos_token_ids(tokenizer, model_config, generation_config)
-    ds = coordinated_map_and_filter(
-        ds,
-        build_chat_row_processor(
-            tokenizer=tokenizer, max_length=training_config.max_length, eos_token_ids=eos_token_ids, **render_kwargs
-        ),
-        # sorted: this list feeds the coordinated-map cache key, and set order is hash-randomized per process.
-        remove_columns=sorted(set(ds["train"].column_names)),
-        desc=desc,
-        cache_key_extras={**render_kwargs, "add_generation_prompt": False, "eos_token_ids": sorted(eos_token_ids)},
-        num_proc=resolve_map_num_proc(training_config.dataset_num_proc),
+    process_row = build_chat_row_processor(
+        tokenizer=tokenizer, max_length=training_config.max_length, eos_token_ids=eos_token_ids, **render_kwargs
     )
-    return ds["train"], ds["test"]
+    # sorted: this list feeds the coordinated-map cache key, and set order is hash-randomized per process.
+    remove_columns = sorted(set(ds["train"].column_names))
+    keyed = {
+        "desc": desc,
+        "cache_key_extras": {**render_kwargs, "add_generation_prompt": False, "eos_token_ids": sorted(eos_token_ids)},
+        "num_proc": resolve_map_num_proc(training_config.dataset_num_proc),
+    }
+    encoded = encode_chat_splits(
+        ds,
+        tokenizer,
+        process_row,
+        remove_columns=remove_columns,
+        max_length=training_config.max_length,
+        eos_token_ids=eos_token_ids,
+        render_kwargs=render_kwargs,
+        **keyed,
+    )
+    if encoded is None:
+        encoded = coordinated_map_and_filter(ds, process_row, remove_columns=remove_columns, **keyed)
+    return encoded["train"], encoded["test"]
 
 
 def prepare_raw_vlm_split(

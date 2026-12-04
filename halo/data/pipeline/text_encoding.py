@@ -23,9 +23,9 @@ logger = logging.getLogger(__name__)
 
 # Runs per worker: enough that the workers finish within a small share of the whole of each other, whatever the rows'
 # lengths.
-_RUNS_PER_WORKER = 16
+RUNS_PER_WORKER = 16
 # Rows compared against the tokenizer's own call before any worker starts.
-_PROBE_ROWS = 8
+PROBE_ROWS = 8
 # What the tokenizer's call runs before the Rust encoder; a class replacing either may change the ids.
 _CALL_PATH = ("__call__", "_encode_plus")
 # The models a map worker's pickled copy of the tokenizer holds exactly. A Unigram model's scores change in their last
@@ -47,21 +47,36 @@ class BatchEncoder:
         return np.fromiter(ids, dtype=TOKEN_ID_DTYPE, count=int(lengths.sum())), lengths
 
 
-def supports_bulk_text_encoding(tokenizer: PreTrainedTokenizerBase, dataset: Dataset, text_field: str) -> bool:
-    """Whether :func:`encode_text_rows` reproduces the per-row map: a fast tokenizer whose class leaves the call path
-    to the Rust encoder alone and whose model a map worker's copy holds exactly, a string column, and a platform that
+def supports_bulk_encoding(tokenizer: PreTrainedTokenizerBase) -> bool:
+    """Whether a forked worker's encoder gives the ids of the tokenizer's call: a fast tokenizer whose class leaves
+    the call path to the Rust encoder alone and whose model a map worker's copy holds exactly, on a platform that
     forks."""
     kind = type(tokenizer)
     if not issubclass(kind, PreTrainedTokenizerFast) or not supports_forked_tables():
         return False
     if any(getattr(kind, name) is not getattr(PreTrainedTokenizerFast, name) for name in _CALL_PATH):
         return False
-    if not isinstance(tokenizer.backend_tokenizer.model, _EXACTLY_PICKLED_MODELS):
-        return False
-    if text_field not in dataset.column_names:
+    return isinstance(tokenizer.backend_tokenizer.model, _EXACTLY_PICKLED_MODELS)
+
+
+def supports_bulk_text_encoding(tokenizer: PreTrainedTokenizerBase, dataset: Dataset, text_field: str) -> bool:
+    """Whether :func:`encode_text_rows` reproduces the per-row map: :func:`supports_bulk_encoding` and a string
+    column."""
+    if not supports_bulk_encoding(tokenizer) or text_field not in dataset.column_names:
         return False
     column = dataset.features.arrow_schema.field(text_field).type
     return pa.types.is_string(column) or pa.types.is_large_string(column)
+
+
+def build_bulk_encoder(tokenizer: PreTrainedTokenizerFast) -> BatchEncoder | PieceEncoder:
+    """The encoder of a tokenizer :func:`supports_bulk_encoding` holds for: piecewise through its BPE model where its
+    pieces are independent, else its Rust batch encoder."""
+    # The call the row map makes: it leaves the backend's truncation, padding and special-token splitting as the
+    # encoder must find them.
+    tokenizer("", add_special_tokens=False, truncation=False)
+    backend = tokenizer.backend_tokenizer
+    split = find_piece_split(backend)
+    return BatchEncoder(backend) if split is None else PieceEncoder(backend, split)
 
 
 def close_rows(
@@ -84,7 +99,7 @@ def close_rows(
     return ids, kept[kept > 0]
 
 
-def _token_table(ids: np.ndarray, lengths: np.ndarray) -> pa.Table:
+def build_token_table(ids: np.ndarray, lengths: np.ndarray) -> pa.Table:
     """The columns at the widths ``datasets`` gives them in a map's output: 32-bit ids, an 8-bit mask."""
     offsets = pa.array(np.concatenate(([0], np.cumsum(lengths))), type=pa.int32())
     return pa.table(
@@ -112,7 +127,7 @@ def _encode_run(
     start, end = int(bounds[run]), int(bounds[run + 1])
     kept = [text for text in texts.slice(start, end - start).to_pylist() if text]
     ids, lengths = encoder.encode(kept) if kept else (np.empty(0, dtype=TOKEN_ID_DTYPE), np.empty(0, dtype=np.int64))
-    table = _token_table(*close_rows(ids, lengths, cap, eos_id))
+    table = build_token_table(*close_rows(ids, lengths, cap, eos_id))
     return table if finish_batch is None else finish_batch(table)
 
 
@@ -133,7 +148,7 @@ def _batch_bounds(sizes: np.ndarray, batch_rows: int) -> np.ndarray:
 
 def _matches_tokenizer_call(tokenizer: PreTrainedTokenizerBase, encoder, texts: pa.ChunkedArray) -> bool:
     """Whether ``encoder`` gives the first rows the ids of the tokenizer's own call, the row map's."""
-    probe = [text for text in texts.slice(0, _PROBE_ROWS).to_pylist() if text]
+    probe = [text for text in texts.slice(0, PROBE_ROWS).to_pylist() if text]
     if not probe:
         return True
     expected = [tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"] for text in probe]
@@ -165,26 +180,21 @@ def encode_text_rows(
     if dataset._indices is not None:
         dataset = dataset.flatten_indices()
     texts = dataset.data.column(text_field)
-    # The call the row map makes: it leaves the backend's truncation, padding and special-token splitting as the
-    # encoder must find them.
-    tokenizer("", add_special_tokens=False, truncation=False)
-    backend = tokenizer.backend_tokenizer
-    split = find_piece_split(backend)
-    encoder = BatchEncoder(backend) if split is None else PieceEncoder(backend, split)
+    encoder = build_bulk_encoder(tokenizer)
     if not _matches_tokenizer_call(tokenizer, encoder, texts):
         return None
     eos_id = tokenizer.eos_token_id if append_eos else None
     cap = None if not truncate else max_length if eos_id is None else max_length - 1
     sizes = pc.fill_null(pc.binary_length(texts), 0).to_numpy()
     if batch_rows is None:
-        bounds = _balanced_bounds(sizes, num_proc * _RUNS_PER_WORKER)
+        bounds = _balanced_bounds(sizes, num_proc * RUNS_PER_WORKER)
     elif eos_id is None or not sizes.any():
         raise ValueError("Batches of encoded rows need an EOS on every row and a non-empty text to hold.")
     else:
         bounds = _batch_bounds(sizes, batch_rows)
     logger.info(
         f"Encoding {len(texts)} texts in {len(bounds) - 1} runs on {num_proc} workers "
-        f"({'piecewise BPE' if split is not None else 'batch encoder'})"
+        f"({'piecewise BPE' if isinstance(encoder, PieceEncoder) else 'batch encoder'})"
     )
     build_run = functools.partial(
         _encode_run, texts=texts, bounds=bounds, encoder=encoder, cap=cap, eos_id=eos_id, finish_batch=finish_batch

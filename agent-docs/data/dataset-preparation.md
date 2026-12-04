@@ -291,6 +291,15 @@ While the workers encode, the tool's process copies the finished runs in row ord
 A Unigram tokenizer (T5, XLM-R) keeps the map: a map worker holds a pickled copy whose scores differ in their last
 bit, so its ties can break another way than in a forked worker.
 
+A launch on raw conversations (`prepare_chat_text_split`, the SFT script's text path) gives its chat rows to the same
+workers where the tokenizer's call adds no special token to a render, as Gemma 4's does
+(`halo/data/pipeline/chat_encoding.py`). A worker renders each conversation through the chat template as the row map
+does, encodes a run's renders together, closes a last assistant turn the template left open and leaves out the rows
+over `max_length`. The load rank publishes each split as one Arrow file in the datasets cache, named from the row map's
+cache key, and the other ranks and a later launch read it back. Every rank first compares its first rows with the row
+map's own output, and unless all ranks agree, all of them map row by row. A tokenizer whose call prepends a BOS or
+appends a suffix, a `Json`-typed column and a formatted or empty split keep the map.
+
 The workers call the tokenizer's Rust batch encoder. Where a BPE tokenizer hands its model whole texts, they encode
 each text word by word and remember every word's ids (`halo/data/pipeline/bpe_pieces.py`). That covers a
 normalizer that only turns the space into `▁` (Gemma), the same after a prepended `▁` (Phi-3) and a `Metaspace`

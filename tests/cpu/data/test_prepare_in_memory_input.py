@@ -1,12 +1,14 @@
 #!/usr/bin/env python
 """``find_in_memory_input`` (:mod:`halo.data.preprocessed.prepare_dataset_tool`) reads a small flat parquet file into
-the dataset ``load_dataset`` gives it, and leaves every other input to the cached loader."""
+the dataset ``load_dataset`` gives it, and leaves every other input to the cached loader; a row map on several workers
+reads it back from a file."""
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from datasets import Dataset
 
+from halo.data.pipeline.coordinated_map import memory_map_rows
 from halo.data.preprocessed import prepare_dataset_tool
 from halo.data.preprocessed.prepare_dataset_tool import (
     PrepareDatasetArguments,
@@ -36,6 +38,21 @@ def test_the_rows_and_features_are_the_cached_loaders(flat_parquet) -> None:
     assert in_memory.features == cached.features
     assert in_memory.to_list() == cached.to_list()
     assert in_memory._fingerprint == find_in_memory_input(flat_parquet)._fingerprint, "one file, one identity"
+
+
+def test_map_workers_read_the_rows_from_a_file(flat_parquet) -> None:
+    """A table in memory is pickled to every map worker; a memory-mapped one is opened by each."""
+    in_memory = find_in_memory_input(flat_parquet).select(range(5, 45))
+    assert memory_map_rows(in_memory, 1) is in_memory, "one process maps the rows where they are"
+    mapped = memory_map_rows(in_memory, 4)
+    assert len(mapped.cache_files) == 1
+    assert mapped.to_list() == in_memory.to_list()
+    assert (mapped.features, mapped.info, mapped._fingerprint) == (
+        in_memory.features,
+        in_memory.info,
+        in_memory._fingerprint,
+    )
+    assert memory_map_rows(mapped, 4) is mapped
 
 
 def test_the_tool_cuts_its_test_split_from_it(flat_parquet, tmp_path) -> None:

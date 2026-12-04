@@ -29,6 +29,7 @@ from halo.data.pipeline.coordinated_map import (
     coordinated_filter,
     coordinated_map,
     find_scratch_cache_dir,
+    memory_map_rows,
     pack_document_batch,
     resolve_map_num_proc,
     restore_document_format,
@@ -343,11 +344,12 @@ def tokenize_dataset(
     if tokenized is not None:
         _report_dropped_rows(len(dataset), len(tokenized), config, split_name, **dropped)
     else:
+        num_proc = resolve_map_num_proc(config.num_proc)
         tokenized = coordinated_map(
-            dataset,
+            memory_map_rows(dataset, num_proc),
             _row_processor(config, tokenizer, eos_token_ids),
             desc=f"tokenizing {split_name}",
-            num_proc=resolve_map_num_proc(config.num_proc),
+            num_proc=num_proc,
             # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
             remove_columns=list(dataset.column_names),
         )
@@ -511,11 +513,12 @@ def tokenize_vlm_dataset(
             else None
         ),
     )
+    num_proc = resolve_map_num_proc(config.num_proc)
     tokenized = coordinated_map(
-        dataset,
+        memory_map_rows(dataset, num_proc),
         tokenize_row,
         desc=f"tokenizing VLM {split_name}",
-        num_proc=resolve_map_num_proc(config.num_proc),
+        num_proc=num_proc,
         remove_columns=[col for col in dataset.column_names if col not in VLM_OUTPUT_FEATURES],
         features=VLM_OUTPUT_FEATURES,
         # The key reads ``config`` by type alone, so every field the row reads rides here; the pixel budget lives on

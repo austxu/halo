@@ -293,7 +293,8 @@ times for one that pre-tokenizes, where the Rust encoder already caches words.
 With `--pack_sequences`, an EOS on every row and at least four 1000-row batches per worker, the same workers pack
 each batch as they encode it, so the bake writes the packed rows alone and logs one `tokenizing and packing` stage.
 A local flat `.parquet` input that fits in an eighth of the free host RAM is read into memory instead of copied
-into the `datasets` cache, while the tokenizer loads.
+into the `datasets` cache, while the tokenizer loads. A row map on several workers
+writes those rows to the cache first and memory-maps them, since each worker would otherwise be sent a pickled copy.
 
 The pack runs on the `--num_proc` workers too. TRL packs each 1000-row batch on its own, so every worker
 packs whole batches and the artifact holds the same rows at any worker count. Packed rows store no

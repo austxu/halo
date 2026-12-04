@@ -18,6 +18,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from datasets import Dataset, DatasetDict, load_from_disk
 from datasets import fingerprint as hf_fingerprint
+from datasets.table import MemoryMappedTable
 from multiprocess.reduction import ForkingPickler
 from trl.data_utils import _pack_bfd, _pack_wrapped
 
@@ -121,6 +122,23 @@ def ensure_cache_dir() -> str:
     cache_dir = _scratch_cache_dir or datasets_cache_dir()
     fs_aware_makedirs(cache_dir, writer_rank=is_local_main_process)
     return cache_dir
+
+
+def memory_map_rows(dataset: Dataset, num_proc: int | None) -> Dataset:
+    """COLLECTIVE: ``dataset`` for a map on ``num_proc`` workers. Rows held in memory are written to the cache dir and
+    memory-mapped, so a worker opens the file where it would be sent a pickled copy of its rows."""
+    if not _maps_in_workers(num_proc) or dataset.cache_files or not len(dataset):
+        return dataset
+    path = os.path.join(ensure_cache_dir(), f"rows-{dataset._fingerprint}.arrow")
+    # Renamed into place, so a rank never maps the file another rank is still writing.
+    staged = f"{path}.{uuid.uuid4().hex}"
+    with pa.OSFile(staged, "wb") as sink, pa.ipc.new_stream(sink, dataset.data.schema) as writer:
+        writer.write_table(dataset.data.table)
+    os.replace(staged, path)
+    rows = MemoryMappedTable.from_file(path)
+    return Dataset(
+        rows, info=dataset.info, split=dataset.split, indices_table=dataset._indices, fingerprint=dataset._fingerprint
+    )
 
 
 def reject_self_capturing_fn(func: Callable, num_proc: int | None, operation: str) -> None:

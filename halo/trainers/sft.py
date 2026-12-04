@@ -3,6 +3,8 @@ metrics, folded across the world once per log."""
 
 import inspect
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
@@ -95,6 +97,34 @@ def uses_fused_head_loss() -> bool:
     return env_flag("HALO_SFT_FUSED_HEAD_LOSS", True)
 
 
+def uses_trainable_parameter_list() -> bool:
+    return env_flag("HALO_SFT_TRAINABLE_PARAMETER_LIST", True)
+
+
+@contextmanager
+def _train_mode_held(model: torch.nn.Module, trainable: list[torch.nn.Parameter]) -> Iterator[None]:
+    """Inside, ``model.train()`` on a model whose root is already in train mode and ``model.zero_grad()`` skip their
+    walk over every module: the first returns at once and the second clears ``trainable`` only. ``model.eval()`` and
+    ``zero_grad(set_to_none=False)`` keep the stock walk."""
+    model.train()
+
+    def train(mode: bool = True) -> torch.nn.Module:
+        return model if mode and model.training else type(model).train(model, mode)
+
+    def zero_grad(set_to_none: bool = True) -> None:
+        if not set_to_none:
+            type(model).zero_grad(model, set_to_none)
+            return
+        for parameter in trainable:
+            parameter.grad = None
+
+    model.train, model.zero_grad = train, zero_grad
+    try:
+        yield
+    finally:
+        del model.train, model.zero_grad
+
+
 @torch.no_grad()
 def _record_loss_metrics(
     metrics: WorldMetrics, outputs, inputs, labels, cp_shard: tuple[int, int] | None, *, training: bool
@@ -158,9 +188,10 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
     # False for a subclass whose own loss records none of the loss metrics below: their per-log flush would be a
     # world collective carrying nothing.
     RECORDS_LOSS_METRICS: ClassVar[bool] = True
-    # Both resolved when training starts, on the model, arguments and callbacks the run then holds.
+    # All resolved when training starts, on the model, arguments and callbacks the run then holds.
     _fused_head: ProjectedModel | None = None
     _selective_recompute: bool = False
+    _trainable_parameters: list[torch.nn.Parameter] | None = None
 
     def __init__(self, *args, **kwargs):
         _replace_chunked_nll_loss_type(get_ctor_config(args, kwargs, _CTOR_POSITIONS))
@@ -189,9 +220,20 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
             enable_scoped_gradient_checkpointing(
                 self.model, gradient_checkpointing_kwargs=self.args.gradient_checkpointing_kwargs or {}
             )
-        return super().train(*args, **kwargs)
+        if not uses_trainable_parameter_list() or get_global_world_size() != 1:
+            return super().train(*args, **kwargs)
+        # The loop's three walks over every module per step cost a LoRA step on short rows a tenth of its time.
+        self._trainable_parameters = []
+        try:
+            with _train_mode_held(self.model, self._trainable_parameters):
+                return super().train(*args, **kwargs)
+        finally:
+            self._trainable_parameters = None
 
     def training_step(self, model, inputs, num_items_in_batch=None):
+        if self._trainable_parameters is not None and not self._trainable_parameters:
+            # Listed at the first step, after every callback and resume that may add or unfreeze a parameter.
+            self._trainable_parameters.extend(p for p in self.model.parameters() if p.requires_grad)
         if not self._selective_recompute or "input_ids" not in inputs:
             return super().training_step(model, inputs, num_items_in_batch)
         recompute_plan.begin_step(inputs["input_ids"].numel(), self.accelerator.device)
@@ -231,6 +273,12 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
             self._loss_metrics["train" if training else "eval"], outputs, inputs, labels, cp_shard, training=training
         )
         return (loss, outputs) if return_outputs else loss
+
+    def _clip_grad_norm(self, model):
+        """Over the parameters that were trainable at the first step, the only ones holding a gradient."""
+        if self._trainable_parameters is None:
+            return super()._clip_grad_norm(model)
+        return self.accelerator.clip_grad_norm_(self._trainable_parameters, self.args.max_grad_norm)
 
     def _uses_selective_recompute(self) -> bool:
         """Single-process only, as the plan's layer choices are rank-local and FSDP2 needs every rank to run a layer

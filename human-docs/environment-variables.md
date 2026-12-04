@@ -95,6 +95,9 @@ the default.
     run with a frozen head, which goes back to full logits.
   - `HALO_SELECTIVE_RECOMPUTE=0`: the memory a single-GPU SFT run spends on
     skipping checkpoint recompute.
+  - `HALO_SFT_TRAINABLE_PARAMETER_LIST=0`: a single-GPU SFT run's clip and
+    gradient reset over its trainable parameters only. Set it if the run
+    unfreezes a parameter after its first step.
   - `HALO_FLEX_SLIDING=0` on every rank: FlexAttention on SDPA runs of
     sliding-window models such as Gemma 4 and Step-3.7. A `full_determinism`
     run of such a model on more than one GPU needs it too.

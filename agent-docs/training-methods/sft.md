@@ -98,6 +98,18 @@ A single-process run with a frozen output embedding takes its training loss from
 
 On by default; `HALO_SFT_FUSED_HEAD_LOSS=0` keeps the logits path.
 
+## Trainable parameter list
+
+The Hugging Face loop walks every module of the model three times per optimizer step: `model.train()` on each micro-batch, `clip_grad_norm_(model.parameters())` and `model.zero_grad()`. On a LoRA run over short rows those walks are a tenth of the step (13.5% of the Muse Glimmer 30B reference row's step at 1,024 tokens by `py-spy`). A single-process `DistributedSFTTrainer` run skips them (`halo/trainers/sft.py`):
+
+- **Clip and clear.** The trainer lists the parameters with `requires_grad` at the first training step, clips over that list and clears its gradients. A frozen parameter holds no gradient, so the norm and the update are the stock ones.
+- **Train mode.** `train()` puts the model in train mode once. While it runs, `model.train()` on a model whose root is already in train mode returns at once; `model.eval()` walks as before, and so does the `train()` after it.
+- **What differs from the stock loop.** A parameter unfrozen after the first step is neither clipped nor cleared, and a submodule put in eval mode on its own during the run stays there, where the stock loop flips it back each step. A run that does either sets `HALO_SFT_TRAINABLE_PARAMETER_LIST=0`.
+- **Scope.** World size 1 only. The model takes its own `train` and `zero_grad` back when `train()` returns.
+- **Tests.** `tests/cpu/trainers/test_sft_trainable_parameter_list.py` holds a run with the list to the weights of the run that walks, with frozen parameters and a clip that binds, counts the walks, and holds the walk back to train mode after an eval pass.
+
+On by default; `HALO_SFT_TRAINABLE_PARAMETER_LIST=0` keeps the walks.
+
 ## Vision-language models
 
 Two verdicts decide a vision-language run. The **model class follows the checkpoint**: a multimodal config loads through `AutoModelForImageTextToText`, still via `load_distributed_model`, so a MoE VLM gets the same EP/TP/CP wrapping. `text_only_model: true` overrides that: the checkpoint loads through its text-only CausalLM sibling, the vision tower is dropped, and image columns are refused.

@@ -3,8 +3,6 @@ bit for bit what the backward of ``torch.native_dropout`` writes in two passes a
 
 from __future__ import annotations
 
-import functools
-
 import torch
 import triton
 import triton.language as tl
@@ -16,18 +14,13 @@ KERNEL_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
 
 @triton.jit
 def _masked_scale_kernel(values_ptr, mask_ptr, out_ptr, scale, count, BLOCK: tl.constexpr):
-    """A dropped cell keeps its sign, as the eager product by zero does."""
+    """The product in fp32 with an fp32 ``scale``, as the eager op takes a scalar; a dropped cell keeps its sign, as
+    the eager product by zero does."""
     cells = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     in_cell = cells < count
     values = tl.load(values_ptr + cells, mask=in_cell, other=0.0).to(tl.float32)
     kept = tl.load(mask_ptr + cells, mask=in_cell, other=0) != 0
     tl.store(out_ptr + cells, (values * tl.where(kept, scale, 0.0)).to(out_ptr.dtype.element_ty), mask=in_cell)
-
-
-@functools.lru_cache(maxsize=64)
-def _rounded_scale(scale: float, dtype: torch.dtype) -> float:
-    """``scale`` as the eager ops multiply by it: rounded to the tensor's dtype first."""
-    return torch.tensor(scale, dtype=dtype).item()
 
 
 def runs_masked_scale_kernel(values: torch.Tensor, mask: torch.Tensor) -> bool:
@@ -52,9 +45,7 @@ def masked_scale(values: torch.Tensor, mask: torch.Tensor, scale: float, inplace
         return values.mul_(mask).mul_(scale) if inplace else values.mul(mask).mul_(scale)
     out = values if inplace else torch.empty_like(values)
     count = values.numel()
-    _masked_scale_kernel[(triton.cdiv(count, _BLOCK),)](
-        values, mask, out, _rounded_scale(scale, values.dtype), count, BLOCK=_BLOCK
-    )
+    _masked_scale_kernel[(triton.cdiv(count, _BLOCK),)](values, mask, out, scale, count, BLOCK=_BLOCK)
     return out
 
 

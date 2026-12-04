@@ -20,6 +20,7 @@ from halo.models.families.muse_glimmer import (
     uses_norm_kernels,
     warm_gate_kernels,
     warm_norm_kernels,
+    warm_rotary_kernels,
 )
 from tests.common.tiny_models import TINY_DENSE_FAMILIES, tiny_family_model
 
@@ -245,7 +246,7 @@ def test_the_patches_register_each_warm_up_once_even_when_already_installed(monk
     monkeypatch.setattr(kernel_warmups, "_warmups", [])
     apply_muse_glimmer_patches()
     apply_muse_glimmer_patches()
-    assert kernel_warmups._warmups == [warm_norm_kernels, warm_gate_kernels]
+    assert kernel_warmups._warmups == [warm_norm_kernels, warm_gate_kernels, warm_rotary_kernels]
 
 
 def test_install_is_idempotent_and_leaves_one_wrapper():

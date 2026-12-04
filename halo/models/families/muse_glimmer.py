@@ -1,7 +1,8 @@
 """Muse Glimmer's norms on the grouped RMS-norm Triton kernels of ``halo/kernels/gated_residual.py``, behind
 ``HALO_MUSE_GLIMMER_NORM_KERNELS``: a layer's four sandwich norms and its query and key norm. Its MLP's gate product on
-the kernels of ``halo/kernels/gated_product.py``, behind ``HALO_MUSE_GLIMMER_GATE_KERNEL``. The saved upstream forwards
-are the reference, and they run every call the kernels do not take, so a knob off is upstream's arithmetic."""
+the kernels of ``halo/kernels/gated_product.py``, behind ``HALO_MUSE_GLIMMER_GATE_KERNEL``, and its rotary embedding
+on those of ``halo/kernels/rotary_embedding.py``, behind ``HALO_MUSE_GLIMMER_ROTARY_KERNEL``. The saved upstream
+forwards are the reference, and they run every call the kernels do not take, so a knob off is upstream's arithmetic."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from halo.env import env_flag
 from halo.kernels.fused_glu import is_silu_activation
 from halo.kernels.gated_product import gated_product, runs_gated_product_kernel, warm_gated_product
 from halo.kernels.gated_residual import grouped_rms_norm
+from halo.kernels.rotary_embedding import rotary_embedding, runs_rotary_kernel, warm_rotary_embedding
 from halo.log import warn_once
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.kernel_warmups import register_kernel_warmup
@@ -40,6 +42,11 @@ def uses_norm_kernels() -> bool:
 def uses_gate_kernel() -> bool:
     """Read per call, so a test or an A/B toggles without reinstalling."""
     return env_flag("HALO_MUSE_GLIMMER_GATE_KERNEL", True)
+
+
+def uses_rotary_kernel() -> bool:
+    """Read per call, so a test or an A/B toggles without reinstalling."""
+    return env_flag("HALO_MUSE_GLIMMER_ROTARY_KERNEL", True)
 
 
 def _unfusable_reason(module: nn.Module, x: torch.Tensor) -> str | None:
@@ -140,6 +147,19 @@ def _build_mlp_forward(original):
     return forward
 
 
+def _build_rotary(original):
+    @functools.wraps(original)
+    def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
+        if unsqueeze_dim != 1 or not uses_rotary_kernel():
+            return original(q, k, cos, sin, unsqueeze_dim)
+        if not (runs_rotary_kernel(q, cos, sin) and runs_rotary_kernel(k, cos, sin)):
+            return original(q, k, cos, sin, unsqueeze_dim)
+        return rotary_embedding(q, cos, sin), rotary_embedding(k, cos, sin)
+
+    setattr(apply_rotary_pos_emb, _FORWARD_ATTR, True)
+    return apply_rotary_pos_emb
+
+
 def norm_kernel_layouts(model: nn.Module) -> set[tuple]:
     """``(device, dtype, features, eps)`` of each kernel variant the norms of ``model`` run: one per sandwich norm in its
     weight's dtype, and one per query and key norm in the dtype its projection hands it, which is the projection's own
@@ -182,11 +202,27 @@ def warm_gate_kernels(model: nn.Module) -> None:
         warm_gated_product(device, dtype)
 
 
+def warm_rotary_kernels(model: nn.Module) -> None:
+    """Compile the rotary kernels for each dtype a CUDA attention of ``model`` hands them: its projections' own and,
+    under autocast, bf16 or fp16. Rank-local, no collective; a no-op with the knob off."""
+    if not uses_rotary_kernel() or not torch.cuda.is_available():
+        return
+    layouts = set()
+    for module in model.modules():
+        if isinstance(module, modeling_muse_glimmer.MuseGlimmerTextAttention):
+            weight = module.q_proj.weight
+            layouts |= {(weight.device, weight.dtype), (weight.device, torch.bfloat16), (weight.device, torch.float16)}
+    for device, dtype in sorted(layouts, key=str):
+        warm_rotary_embedding(device, dtype)
+
+
 def apply_muse_glimmer_patches() -> None:
     """Idempotent. Replace the forwards of ``MuseGlimmerTextCenteredRMSNorm``, ``MuseGlimmerRMSNorm`` and
-    ``MuseGlimmerTextMLP`` with the kernel forwards that fall back to upstream's; a moved upstream signature raises."""
+    ``MuseGlimmerTextMLP`` and the module's ``apply_rotary_pos_emb`` with the kernel forms that fall back to
+    upstream's; a moved upstream signature raises."""
     register_kernel_warmup(warm_norm_kernels)
     register_kernel_warmup(warm_gate_kernels)
+    register_kernel_warmup(warm_rotary_kernels)
     sandwich_cls = modeling_muse_glimmer.MuseGlimmerTextCenteredRMSNorm
     qk_cls = modeling_muse_glimmer.MuseGlimmerRMSNorm
     if getattr(sandwich_cls.forward, _FORWARD_ATTR, False):
@@ -201,3 +237,6 @@ def apply_muse_glimmer_patches() -> None:
     mlp_cls = modeling_muse_glimmer.MuseGlimmerTextMLP
     verify_upstream_parameters(mlp_cls.forward, ("self", "x"), patch)
     patch_layer_forward(mlp_cls, _build_mlp_forward(mlp_cls.forward))
+    rotary = modeling_muse_glimmer.apply_rotary_pos_emb
+    verify_upstream_parameters(rotary, ("q", "k", "cos", "sin", "unsqueeze_dim"), patch)
+    modeling_muse_glimmer.apply_rotary_pos_emb = _build_rotary(rotary)

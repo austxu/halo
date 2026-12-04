@@ -178,7 +178,7 @@ def test_the_careful_cut_keeps_a_token_spanning_a_space_whole() -> None:
     """``>▁</`` is one token, so ``> </`` must not be cut after ``>``; the plain cut would give other ids."""
     backend = build_whole_text_bpe(merges_across_spaces=False).backend_tokenizer
     split = find_piece_split(backend)
-    assert split.needs_care.pattern == "[>]▁"
+    assert split.cut.pattern == "(?<![▁>])▁(?!▁)"
     whole = backend.encode("a> </b", add_special_tokens=False).ids
     assert backend.token_to_id(">▁</") in whole
     ids, lengths = PieceEncoder(backend, split).encode(["a b", "a> </b"])
@@ -187,7 +187,7 @@ def test_the_careful_cut_keeps_a_token_spanning_a_space_whole() -> None:
 
 def test_a_wrong_split_raises_on_the_first_text() -> None:
     backend = build_whole_text_bpe(merges_across_spaces=False).backend_tokenizer
-    careless = dataclasses.replace(find_piece_split(backend), needs_care=None)
+    careless = dataclasses.replace(find_piece_split(backend), cut=re.compile("▁"))
     with pytest.raises(RuntimeError, match="Piecewise BPE encoding disagrees"):
         PieceEncoder(backend, careless).encode(["a> </b"])
 
@@ -209,7 +209,7 @@ def test_each_split_trap_keeps_a_text_off_the_plain_split(trap, text) -> None:
 
 def test_an_encoder_off_the_tokenizer_call_is_not_used(tmp_path, monkeypatch) -> None:
     tokenizer = build_whole_text_bpe(merges_across_spaces=False)
-    careless = dataclasses.replace(find_piece_split(tokenizer.backend_tokenizer), needs_care=None)
+    careless = dataclasses.replace(find_piece_split(tokenizer.backend_tokenizer), cut=re.compile("▁"))
     monkeypatch.setattr(text_encoding, "find_piece_split", lambda backend: careless)
     # PieceEncoder checks only the first text of a call, so the second reaches the comparison with the call.
     dataset = Dataset.from_dict({"text": ["the dog", "a> </b"]})
@@ -272,8 +272,8 @@ def test_blockers_are_the_characters_before_a_space_inside_a_token() -> None:
     backend = build_whole_text_bpe(merges_across_spaces=True).backend_tokenizer
     held = {token[at - 1] for token in backend.get_vocab() for at in range(1, len(token)) if token[at] == "▁"} - {"▁"}
     assert len(held) > 1, "the trained vocabulary must hold several such tokens"
-    pattern = find_piece_split(backend).needs_care.pattern
-    assert set(re.sub(r"\\(.)", r"\1", pattern[1 : pattern.rindex("]")])) == held
+    pattern = find_piece_split(backend).cut.pattern
+    assert set(re.sub(r"\\(.)", r"\1", pattern[pattern.index("[") + 1 : pattern.index("]")])) == held | {"▁"}
 
 
 class _RewritingTokenizer(PreTrainedTokenizerFast):

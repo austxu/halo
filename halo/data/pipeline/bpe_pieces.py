@@ -23,16 +23,14 @@ _ID_CODE = TOKEN_ID_DTYPE.char
 @dataclass(frozen=True)
 class PieceSplit:
     """How a tokenizer's texts cut into pieces its BPE model encodes independently: the literal replacement that is
-    its whole normalizer, the delimiter a piece starts with, the patterns matching one piece of a normalized text, and
-    the pattern of a text that needs the careful one. A raw text holding none of ``split_traps`` cuts at every space
-    with no pattern at all; None where spaces are not the only delimiters."""
+    its whole normalizer, the delimiter a piece starts with and the pattern of a delimiter a normalized text is cut
+    at. A raw text holding none of ``split_traps`` cuts at every space with no pattern at all; None where spaces are
+    not the only delimiters."""
 
     replaced: str | None
     replacement: str | None
     delimiter: str
-    pieces: re.Pattern
-    careful_pieces: re.Pattern
-    needs_care: re.Pattern | None
+    cut: re.Pattern
     added_tokens: re.Pattern | None
     split_traps: tuple[str, ...] | None
 
@@ -64,13 +62,12 @@ def _literal_replacement(backend: Tokenizer) -> tuple[str | None, str | None] | 
     return replaced, replacement
 
 
-def _cut_blockers(backend: Tokenizer, delimiter: str) -> set[str] | None:
-    """The characters some vocabulary token holds right before ``delimiter``: a cut between such a character and the
-    delimiter could split a merge. None when a token holds the unknown or a byte-fallback token there, since the
-    character before such a cut is then not the one the text shows."""
-    unknown = backend.model.unk_token
+def _cut_blockers(vocabulary: dict[str, int], unknown: str, delimiter: str) -> set[str] | None:
+    """The characters some token of ``vocabulary`` holds right before ``delimiter``: a cut between such a character
+    and the delimiter could split a merge. None when a token holds the unknown or a byte-fallback token there, since
+    the character before such a cut is then not the one the text shows."""
     blockers = set()
-    for token in backend.get_vocab():
+    for token in vocabulary:
         if delimiter not in token:
             continue
         for at in range(1, len(token)):
@@ -102,21 +99,20 @@ def find_piece_split(backend: Tokenizer) -> PieceSplit | None:
         return None
     if backend.token_to_id(delimiter) is None or backend.token_to_id(model.unk_token) is None:
         return None
-    blockers = _cut_blockers(backend, delimiter)
+    vocabulary = backend.get_vocab()
+    blockers = _cut_blockers(vocabulary, model.unk_token, delimiter)
     if blockers is None:
         return None
     cut, held = re.escape(delimiter), "".join(map(re.escape, sorted(blockers)))
-    unit = f"(?:[^{cut}{held}]|[{held}]{cut}*)" if held else f"[^{cut}]"
     contents = sorted((re.escape(token.content) for token in added), key=len, reverse=True)
-    # A run of spaces, a delimiter the text holds itself and a blocker before a space each need the patterns.
+    # A run of spaces, a delimiter the text holds itself and a blocker before a space each need the pattern.
     traps = ("  ", *({delimiter} - {" "}), *(blocker + " " for blocker in sorted(blockers)))
     return PieceSplit(
         replaced=replaced,
         replacement=replacement,
         delimiter=delimiter,
-        pieces=re.compile(f"{cut}+[^{cut}]*|[^{cut}]+"),
-        careful_pieces=re.compile(f"{cut}+{unit}*|{unit}+"),
-        needs_care=re.compile(f"[{held}]{cut}") if held else None,
+        # One delimiter alone, after no blocker: a run of them stays inside the piece it follows.
+        cut=re.compile(f"(?<![{cut}{held}]){cut}(?!{cut})"),
         added_tokens=re.compile("|".join(contents)) if contents else None,
         split_traps=traps if replaced in (None, " ") else None,
     )
@@ -171,14 +167,10 @@ class PieceEncoder:
         if split.split_traps is not None and not any(trap in text for trap in split.split_traps):
             # Single spaces alone: every piece is a space and the word after it, the text's start a piece of its own.
             start, *words = text.split(" ")
-            body = b"".join(map(self._words.__getitem__, words))
-            return self._pieces[start] + body if start else body
-        normalized = split.normalize(text)
-        if split.needs_care is not None and split.needs_care.search(normalized):
-            pieces = split.careful_pieces.findall(normalized)
         else:
-            pieces = split.pieces.findall(normalized)
-        return b"".join(map(self._pieces.__getitem__, pieces))
+            start, *words = split.cut.split(split.normalize(text))
+        body = b"".join(map(self._words.__getitem__, words))
+        return self._pieces[start] + body if start else body
 
     def _encode_whole(self, text: str) -> bytes:
         return array(_ID_CODE, self._backend.encode_batch_fast([text], add_special_tokens=False)[0].ids).tobytes()

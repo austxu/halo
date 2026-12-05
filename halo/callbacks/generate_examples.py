@@ -220,9 +220,16 @@ class GenerateExamplesCallback(TrainerCallback):
         return record
 
     def _log_results(self, df: pd.DataFrame, state: TrainerState):
-        # A run reporting to ClearML has imported it for its task; no other launch pays for that import.
         if self.logger_backend == "clearml":
-            task = sys.modules["clearml"].Task.current_task()
+            # A run reporting to ClearML has imported it for its task; no other launch pays for that import.
+            clearml = sys.modules.get("clearml")
+            if clearml is None:
+                raise RuntimeError(
+                    "logger_backend='clearml' sends the generated examples to the run's ClearML task, but this "
+                    "process has not imported clearml, so it has no task. Report the run to ClearML "
+                    "(report_to: clearml), or pass another logger_backend."
+                )
+            task = clearml.Task.current_task()
             if task:
                 task_logger = task.get_logger()
                 task_logger.report_table(

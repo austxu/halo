@@ -362,6 +362,13 @@ def test_a_clearml_run_gets_the_table_on_its_task(monkeypatch) -> None:
     assert reports == [(("Generated Text Samples", "DataFrame"), {"iteration": 7, "table_plot": table})]
 
 
+def test_a_clearml_table_without_clearml_imported_names_the_cause(monkeypatch) -> None:
+    monkeypatch.delitem(sys.modules, "clearml", raising=False)
+    callback = GenerateExamplesCallback(_generation_dataset(), _Tokenizer(), num_examples=1, logger_backend="clearml")
+    with pytest.raises(RuntimeError, match="has not imported clearml"):
+        callback._log_results(pd.DataFrame([{"Prompt": "p", "Completion": "c"}]), SimpleNamespace(global_step=7))
+
+
 def test_the_callback_module_leaves_clearml_unimported() -> None:
     """A launch that reports elsewhere must not pay for ClearML's import."""
     probe = "import sys; import halo.callbacks.generate_examples; print('clearml' in sys.modules)"

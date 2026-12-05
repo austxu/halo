@@ -277,8 +277,8 @@ rows and 50 s as packed text.
 
 The tool's tokenizer load skips two costs (`halo/data/preprocessed/tokenizer_loading.py`). transformers reads a
 `tokenizer.json` for its added tokens and again for its model, each read parsing the whole file; the tool parses it
-once. The cyclic collector rests while the tokenizer loads and never walks what the load left, since a large
-vocabulary is over a million objects that all stay. Together a 262k-token tokenizer (Gemma 4) loads in about 60% of the
+once. The cyclic collector rests while the tokenizer and the input load, and from then to the end of the bake the objects
+they left are frozen out of the collector's generations, since a large vocabulary is over a million objects that all stay. Together a 262k-token tokenizer (Gemma 4) loads in about 60% of the
 time.
 
 Raw-text rows (`--mode text` under a fast BPE, WordPiece or WordLevel tokenizer) skip the row map and its filter.

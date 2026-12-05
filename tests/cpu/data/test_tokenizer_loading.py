@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """:mod:`halo.data.preprocessed.tokenizer_loading`: a tokenizer whose class builds its own backend loads to the
-tokenizer the unpatched loader gives, from one parse of its ``tokenizer.json``, and the objects a load leaves are out
-of the collector's generations."""
+tokenizer the unpatched loader gives, from one parse of its ``tokenizer.json``, the collector rests for the
+load alone, and live objects stay frozen for a block alone."""
 
 import gc
 import json
@@ -10,7 +10,11 @@ import os
 import pytest
 from transformers import AutoTokenizer, GemmaTokenizer, tokenization_utils_base, tokenization_utils_tokenizers
 
-from halo.data.preprocessed.tokenizer_loading import loaded_objects_kept, patch_tokenizer_file_parsing
+from halo.data.preprocessed.tokenizer_loading import (
+    collector_resting,
+    live_objects_frozen,
+    patch_tokenizer_file_parsing,
+)
 
 _TEXT = "low lower <turn> newest <ghost>lowest"
 
@@ -60,29 +64,50 @@ def test_the_tokenizer_is_the_unpatched_loaders(saved_tokenizer, monkeypatch) ->
     assert loaded(_TEXT)["input_ids"] == expected(_TEXT)["input_ids"]
 
 
-def test_the_loader_modules_get_json_back(saved_tokenizer) -> None:
+def test_the_loader_modules_get_back_what_they_held(saved_tokenizer, monkeypatch) -> None:
     with pytest.raises(OSError):
         with patch_tokenizer_file_parsing():
             assert tokenization_utils_base.json is not json
             AutoTokenizer.from_pretrained(os.path.join(saved_tokenizer, "missing"))
     assert tokenization_utils_base.json is json
     assert tokenization_utils_tokenizers.json is json
+    with patch_tokenizer_file_parsing():
+        outer = tokenization_utils_base.json
+        with patch_tokenizer_file_parsing():
+            assert tokenization_utils_base.json is not outer
+        assert tokenization_utils_base.json is outer, "a nested block ended the outer one's parsing"
+        assert tokenization_utils_tokenizers.json is outer
+    assert tokenization_utils_base.json is json
 
 
-def test_what_a_load_leaves_is_out_of_the_generations() -> None:
-    frozen = gc.get_freeze_count()
+def test_the_collector_rests_for_the_block_alone() -> None:
+    assert gc.isenabled()
+    with collector_resting():
+        assert not gc.isenabled()
+    assert gc.isenabled()
+    gc.disable()
     try:
-        with loaded_objects_kept():
-            assert not gc.isenabled()
-            kept = [[index] for index in range(1000)]
-        assert gc.isenabled()
-        assert gc.get_freeze_count() >= frozen + len(kept)
-        gc.disable()
-        with loaded_objects_kept():
+        with collector_resting():
             pass
         assert not gc.isenabled(), "a collector found resting stays so"
     finally:
         gc.enable()
+
+
+def test_live_objects_are_frozen_for_the_block_alone() -> None:
+    gc.unfreeze()
+    kept = [[index] for index in range(1000)]
+    with live_objects_frozen():
+        assert gc.get_freeze_count() >= len(kept)
+    assert gc.get_freeze_count() == 0, "the objects stayed out of the collector's reach"
+    gc.freeze()
+    try:
+        held = gc.get_freeze_count()
+        more = [[index] for index in range(1000)]
+        with live_objects_frozen():
+            assert gc.get_freeze_count() >= held + len(more)
+        assert gc.get_freeze_count() >= held, "objects another owner froze were released"
+    finally:
         gc.unfreeze()
 
 

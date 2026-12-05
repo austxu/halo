@@ -26,7 +26,11 @@ from halo.data.conversation import TEMPLATE_COLUMN_KNOBS
 from halo.data.pipeline.coordinated_map import dataset_num_proc_override, ensure_cache_dir, scratch_dataset_maps
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.preparation import preprocess_dataset
-from halo.data.preprocessed.tokenizer_loading import loaded_objects_kept, patch_tokenizer_file_parsing
+from halo.data.preprocessed.tokenizer_loading import (
+    collector_resting,
+    live_objects_frozen,
+    patch_tokenizer_file_parsing,
+)
 from halo.data.render_columns import reject_missing_render_column
 from halo.data.sources.loading import load_dataset_from_source, split_train_test
 from halo.data.sources.paths import (
@@ -96,7 +100,7 @@ def apply_tokenizer_overrides(tokenizer, config: PreprocessingConfig) -> None:
 
 def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
     logger.info(f"Loading tokenizer from {config.model_name_or_path}")
-    with patch_tokenizer_file_parsing(), loaded_objects_kept():
+    with patch_tokenizer_file_parsing():
         tokenizer = AutoTokenizer.from_pretrained(
             config.model_name_or_path, trust_remote_code=config.trust_remote_code
         )
@@ -386,19 +390,22 @@ def run_dataset_preparation(args: PrepareDatasetArguments, config: Preprocessing
             staged = stage_local_output(destination, args.overwrite)
         else:
             staged = stage_remote_output(output_type, output_key, scratch, args)
-        # The input decodes while the tokenizer parses: both sit in native code that leaves the other running.
-        with ThreadPoolExecutor(max_workers=1) as input_loader:
-            loading_input = input_loader.submit(load_input_dataset, args)
-            tokenizer_or_processor = load_vlm_processor(config) if config.is_vlm else load_tokenizer(config)
-            dataset = loading_input.result()
-        require_declared_columns(dataset, config, args.input)
-        try:
-            bake(dataset, tokenizer_or_processor, config, staged, scratch)
-            if output_type == "local":
-                publish_local_output(staged, destination)
-        except BaseException:
-            shutil.rmtree(staged, ignore_errors=True)
-            raise
+        with contextlib.ExitStack() as frozen:
+            # The input decodes while the tokenizer parses: both sit in native code that leaves the other running.
+            with collector_resting(), ThreadPoolExecutor(max_workers=1) as input_loader:
+                loading_input = input_loader.submit(load_input_dataset, args)
+                tokenizer_or_processor = load_vlm_processor(config) if config.is_vlm else load_tokenizer(config)
+                dataset = loading_input.result()
+                # Before the collector wakes: its first walk would be over everything the loads left.
+                frozen.enter_context(live_objects_frozen())
+            require_declared_columns(dataset, config, args.input)
+            try:
+                bake(dataset, tokenizer_or_processor, config, staged, scratch)
+                if output_type == "local":
+                    publish_local_output(staged, destination)
+            except BaseException:
+                shutil.rmtree(staged, ignore_errors=True)
+                raise
         if output_type != "local":
             publish_remote_output(staged, output_type, output_key, args)
 

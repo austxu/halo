@@ -8,6 +8,7 @@ import re
 import pytest
 from datasets import Dataset, DatasetDict
 
+from halo.data.sources import loading
 from halo.data.sources.loading import load_dataset_from_source, load_dataset_split, load_datasets_auto
 from halo.data.sources.paths import reject_ambiguous_hub_source
 from tests.common.datasets import write_prepared_text_dataset
@@ -66,6 +67,29 @@ def test_a_hub_shaped_path_without_a_local_directory_stays_a_hub_id(workdir):
     (workdir / "data").mkdir()
     reject_ambiguous_hub_source("data/corpus")
     reject_ambiguous_hub_source("HuggingFaceH4/ultrachat_200k@train_sft")
+
+
+def test_a_hub_source_is_written_by_the_dataset_workers(workdir, monkeypatch):
+    """``datasets`` writes all of a config's splits on a first load, a data file per worker."""
+    seen = {}
+
+    def load_dataset(path, config, **kwargs):
+        seen.update(kwargs, path=path, config=config)
+        return _DOCUMENTS["train"]
+
+    monkeypatch.setattr(loading, "load_dataset", load_dataset)
+    monkeypatch.setattr(loading, "DATASET_NUM_PROC", 6)
+    load_dataset_from_source("org/corpus:plain@train_sft")
+    assert seen == {
+        "path": "org/corpus",
+        "config": "plain",
+        "split": "train_sft",
+        "keep_in_memory": False,
+        "num_proc": 6,
+    }
+    monkeypatch.setattr(loading, "DATASET_NUM_PROC", 1)
+    load_dataset_from_source("org/corpus")
+    assert seen["num_proc"] is None
 
 
 if __name__ == "__main__":

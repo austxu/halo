@@ -7,7 +7,7 @@ from collections.abc import Mapping
 
 from datasets import Dataset, DatasetDict, concatenate_datasets, load_dataset, load_from_disk
 
-from halo.data.pipeline.coordinated_map import datasets_cache_dir, run_load_rank_first
+from halo.data.pipeline.coordinated_map import DATASET_NUM_PROC, datasets_cache_dir, run_load_rank_first
 from halo.data.pipeline.map_cache_key import stamp_cache_key
 from halo.data.preprocessed.metadata import is_preprocessed_dataset, load_preprocessed_metadata
 from halo.data.preprocessed.shard_index import SHARD_INDEX_FILE
@@ -78,7 +78,9 @@ def load_dataset_from_source(path: str) -> Dataset | DatasetDict:
                 + (f" (split={split_name})" if split_name else "")
             )
         try:
-            return load_dataset(path, config_name, split=split_name, keep_in_memory=False)
+            # ``datasets`` writes every split of the config before it returns one; workers take a data file each.
+            num_proc = DATASET_NUM_PROC if DATASET_NUM_PROC > 1 else None
+            return load_dataset(path, config_name, split=split_name, keep_in_memory=False, num_proc=num_proc)
         except (FileNotFoundError, OSError, ValueError) as e:
             raise FileNotFoundError(
                 f"Could not load dataset '{path}' from HuggingFace Hub. "

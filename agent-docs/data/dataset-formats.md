@@ -6,7 +6,8 @@ Required columns per method. [Async GRPO with Environments](../training-methods/
 (self-distillation adds a privileged-answer field), and online SDPG uses the GRPO prompt/answer format.
 
 Sources are S3, the HuggingFace Hub (including the `:config` and `@split` suffixes) or local paths;
-[S3 Utilities](s3-utilities.md) holds the resolution rules and caching.
+[S3 Utilities](s3-utilities.md) holds the resolution rules and caching. A first load of a Hub dataset writes every
+split of its config, a data file per `HALO_DATASET_NUM_PROC` worker.
 
 ## Splits and combining
 

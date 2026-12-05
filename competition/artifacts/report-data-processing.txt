@@ -1,0 +1,25 @@
+gemma4-26b-a4b-data-processing-cpu16: base f954f04cc568, head ba37890d59df
+CPU only: 16 map workers on CPUs 0-15
+point                          base rows/s         head rows/s  speedup  checks
+whole sample                       2,454.3            17,340.0    7.065  inputs ok, batch_digests ok, cold_launches ok, whole_launch ok
+gain (geometric mean over 1 of 1 points): 7.065 (+606.5%, 1 points outside noise)
+
+result:
+  metric: rows per second over the whole pinned text sample, on 16 pinned CPUs
+  unit: rows/s
+  repeats: 3
+  baseline: 2454.3
+  value: 17340.0
+  conditions: 'reference row gemma4-26b-a4b-data-processing-cpu16 (scripts/benchmarks/reference/rows.yaml), CPU only, 16 map
+    workers on CPUs 0-15, a cold run of the whole sample per launch, one discarded warm-up launch per side, 3 interleaved
+    repeats per side, base f954f04cc568610049f7ce008da531ad5d620661, gain 7.0650 (+606.50%): the geometric mean of the speedups
+    of the 1 points both sides fit, a point within noise counted as 1.0 (none). Not measured: none. Checks passed on every
+    repeat: inputs, batch_digests, cold_launches, whole_launch. Seconds from launch to exit, the median base/head and the
+    head''s warm-up launch: whole sample 69.2/32.4, 32.8. Seconds the head''s median saves in the clock and from launch to
+    exit: whole sample 35.0/36.8. The head''s warm-up launch in the clock over its measured median: whole sample 0.90. CPU
+    seconds in the clock per pinned CPU and second, the median base/head: whole sample 0.58/0.63 by process tree, -/- by cgroup.'
+  points:
+  - label: whole sample
+    baseline: 2454.3
+    value: 17340.0
+

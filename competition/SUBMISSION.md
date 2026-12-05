@@ -16,7 +16,8 @@ update this file in the same commit as the manifest, and state no number here th
 ## What changed and why
 
 Seven new changes and four from the first version of this submission make the one-GPU LoRA SFT of Muse Glimmer 30B
-faster with the same batches. All sit behind knobs that default on, and `0` restores the base's path.
+faster with the same batches. Nine sit behind knobs that default on, and `0` restores the base's path. The two changes
+to AdamWBF16 have no knob and step the same bits as the base's optimizer.
 
 New here. The frozen head and the cross-entropy run in row chunks on an original Triton kernel that folds the softcap,
 the loss, the accuracy and the entropy and writes the logits' gradient in place, so no full-vocabulary plane exists and

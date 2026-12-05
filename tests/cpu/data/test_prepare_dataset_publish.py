@@ -93,7 +93,7 @@ def test_a_local_output_is_baked_beside_its_destination_and_written_once(tmp_pat
         _fill(output_dir)
         return {
             "metadata": types.SimpleNamespace(
-                total_train_examples=1, total_test_examples=0, num_shards=1, packed=False
+                total_train_examples=1, total_test_examples=0, num_shards=1, packed=False, tokenizer_vocab_size=8
             )
         }
 
@@ -139,7 +139,7 @@ def test_a_rerun_reaps_the_map_copies_a_killed_bake_left(tmp_path, monkeypatch):
         _fill(output_dir)
         return {
             "metadata": types.SimpleNamespace(
-                total_train_examples=1, total_test_examples=0, num_shards=1, packed=False
+                total_train_examples=1, total_test_examples=0, num_shards=1, packed=False, tokenizer_vocab_size=8
             )
         }
 
@@ -283,7 +283,9 @@ def _fake_s3(existing: bool = False, push_error: Exception | None = None):
 def _bake_into(output_dir, **kwargs):
     _fill(output_dir)
     return {
-        "metadata": types.SimpleNamespace(total_train_examples=1, total_test_examples=0, num_shards=1, packed=False)
+        "metadata": types.SimpleNamespace(
+            total_train_examples=1, total_test_examples=0, num_shards=1, packed=False, tokenizer_vocab_size=8
+        )
     }
 
 

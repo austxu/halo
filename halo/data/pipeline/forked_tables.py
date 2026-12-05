@@ -185,7 +185,9 @@ def build_tables_in_forks(
             if worker.pid is not None:
                 worker.join()
         raise
-    # Every worker has closed its file and reported; none is waited for, since a large process takes its time to exit.
+    # Every worker has closed its file and reported, so each only has to exit: none is left for a later reaper.
+    for worker in workers:
+        worker.join()
     if not saved.close():
         return Dataset(InMemoryTable(schema.empty_table()))
     return Dataset(MemoryMappedTable.from_file(f"{path_stem}.arrow"))

@@ -96,6 +96,21 @@ def test_runs_without_rows_keep_the_schema(tmp_path) -> None:
     assert built.column_names == ["run", "place"]
 
 
+def _child_pids() -> set[str]:
+    pids = set()
+    for thread in os.listdir("/proc/self/task"):
+        with open(f"/proc/self/task/{thread}/children") as children:
+            pids.update(children.read().split())
+    return pids
+
+
+def test_no_worker_outlives_the_build(tmp_path) -> None:
+    """An exited worker nobody waited for stays a child of the process until something reaps it."""
+    before = _child_pids()
+    build_tables_in_forks(_run_table, 20, 4, str(tmp_path / "rows"))
+    assert _child_pids() <= before
+
+
 def _fail_on_seven(run: int) -> pa.Table:
     if run == 7:
         raise KeyError("run seven is broken")

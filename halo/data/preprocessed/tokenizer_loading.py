@@ -1,6 +1,6 @@
 """What the preparation tool leaves out around a tokenizer load: the second parse of a ``tokenizer.json`` that
 transformers reads once for its added tokens and once for its model, and the collector's walks over the objects the
-load builds and the bake keeps."""
+load is still building."""
 
 import contextlib
 import gc
@@ -60,17 +60,3 @@ def collector_resting() -> Iterator[None]:
     finally:
         if collecting:
             gc.enable()
-
-
-@contextlib.contextmanager
-def live_objects_frozen() -> Iterator[None]:
-    """Within the block the objects alive at its start are out of the collector's generations, in this process and in
-    the workers it forks, so no collection walks a loaded vocabulary; at its end they are back. The collector holds
-    one frozen set, so where the process had frozen objects before the block, they all stay frozen after it."""
-    held = gc.get_freeze_count()
-    gc.freeze()
-    try:
-        yield
-    finally:
-        if not held:
-            gc.unfreeze()

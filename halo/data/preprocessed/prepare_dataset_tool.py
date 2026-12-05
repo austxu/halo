@@ -24,13 +24,10 @@ from halo.checkpoint.atomic import DISPLACED_SUFFIX, clear_staging_path
 from halo.data.collators.collator_rules import reject_unpackable_family
 from halo.data.conversation import TEMPLATE_COLUMN_KNOBS
 from halo.data.pipeline.coordinated_map import dataset_num_proc_override, ensure_cache_dir, scratch_dataset_maps
+from halo.data.pipeline.forked_tables import live_objects_frozen
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.preparation import preprocess_dataset
-from halo.data.preprocessed.tokenizer_loading import (
-    collector_resting,
-    live_objects_frozen,
-    patch_tokenizer_file_parsing,
-)
+from halo.data.preprocessed.tokenizer_loading import collector_resting, patch_tokenizer_file_parsing
 from halo.data.render_columns import reject_missing_render_column
 from halo.data.sources.loading import load_dataset_from_source, split_train_test
 from halo.data.sources.paths import (
@@ -100,7 +97,7 @@ def apply_tokenizer_overrides(tokenizer, config: PreprocessingConfig) -> None:
 
 def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
     logger.info(f"Loading tokenizer from {config.model_name_or_path}")
-    with patch_tokenizer_file_parsing():
+    with patch_tokenizer_file_parsing(), collector_resting():
         tokenizer = AutoTokenizer.from_pretrained(
             config.model_name_or_path, trust_remote_code=config.trust_remote_code
         )

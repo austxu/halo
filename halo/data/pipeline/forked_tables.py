@@ -3,11 +3,13 @@ the table of every run it takes to its own Arrow file, and the parent copies the
 workers build the next ones. That file holds the batches ``Dataset.save_to_disk`` writes, so a save of the rows is a
 link to it."""
 
+import contextlib
+import gc
 import multiprocessing
 import os
 import shutil
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from multiprocessing.connection import Connection, wait
 from multiprocessing.sharedctypes import Synchronized
 
@@ -149,6 +151,21 @@ def link_saved_rows(rows: Dataset, path: str) -> None:
         shutil.copyfile(rows.data.path, path)
 
 
+@contextlib.contextmanager
+def live_objects_frozen() -> Iterator[None]:
+    """Within the block the objects alive at its start are out of the collector's generations, in this process and in
+    the workers it forks, so no collection of theirs walks what they inherit (a loaded vocabulary is over a million
+    objects); at its end they are back. The collector holds one frozen set, so where the process had frozen objects
+    before the block, they all stay frozen after it."""
+    held = gc.get_freeze_count()
+    gc.freeze()
+    try:
+        yield
+    finally:
+        if not held:
+            gc.unfreeze()
+
+
 def build_tables_in_forks(
     build_table: Callable[[int], pa.Table],
     runs: int,
@@ -171,12 +188,13 @@ def build_tables_in_forks(
     ]
     saved = _SavedRows(f"{path_stem}.arrow")
     try:
-        # One after another from this process: a worker starts on its runs the moment it is forked.
-        for worker in workers:
-            worker.start()
-        for send in senders:
-            send.close()
-        schema = _save_in_run_order(paths, list(receivers), runs, saved)
+        with live_objects_frozen():
+            # One after another from this process: a worker starts on its runs the moment it is forked.
+            for worker in workers:
+                worker.start()
+            for send in senders:
+                send.close()
+            schema = _save_in_run_order(paths, list(receivers), runs, saved)
     except BaseException:
         # A worker a failure leaves running takes no further run, and ends with the one it is building.
         with next_run.get_lock():

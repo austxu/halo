@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """:mod:`halo.data.preprocessed.tokenizer_loading`: a tokenizer whose class builds its own backend loads to the
-tokenizer the unpatched loader gives, from one parse of its ``tokenizer.json``, the collector rests for the
-load alone, and live objects stay frozen for a block alone."""
+tokenizer the unpatched loader gives, from one parse of its ``tokenizer.json``, and the collector rests for
+the load alone."""
 
 import gc
 import json
@@ -10,11 +10,7 @@ import os
 import pytest
 from transformers import AutoTokenizer, GemmaTokenizer, tokenization_utils_base, tokenization_utils_tokenizers
 
-from halo.data.preprocessed.tokenizer_loading import (
-    collector_resting,
-    live_objects_frozen,
-    patch_tokenizer_file_parsing,
-)
+from halo.data.preprocessed.tokenizer_loading import collector_resting, patch_tokenizer_file_parsing
 
 _TEXT = "low lower <turn> newest <ghost>lowest"
 
@@ -92,23 +88,6 @@ def test_the_collector_rests_for_the_block_alone() -> None:
         assert not gc.isenabled(), "a collector found resting stays so"
     finally:
         gc.enable()
-
-
-def test_live_objects_are_frozen_for_the_block_alone() -> None:
-    gc.unfreeze()
-    kept = [[index] for index in range(1000)]
-    with live_objects_frozen():
-        assert gc.get_freeze_count() >= len(kept)
-    assert gc.get_freeze_count() == 0, "the objects stayed out of the collector's reach"
-    gc.freeze()
-    try:
-        held = gc.get_freeze_count()
-        more = [[index] for index in range(1000)]
-        with live_objects_frozen():
-            assert gc.get_freeze_count() >= held + len(more)
-        assert gc.get_freeze_count() >= held, "objects another owner froze were released"
-    finally:
-        gc.unfreeze()
 
 
 if __name__ == "__main__":

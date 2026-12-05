@@ -3,6 +3,7 @@
 worker built them, in the file a save of them writes, and a worker that raises or dies fails the call."""
 
 import filecmp
+import gc
 import os
 import time
 
@@ -14,6 +15,7 @@ from halo.data.pipeline.forked_tables import (
     build_tables_in_forks,
     has_saved_rows,
     link_saved_rows,
+    live_objects_frozen,
     supports_forked_tables,
 )
 
@@ -109,6 +111,35 @@ def test_no_worker_outlives_the_build(tmp_path) -> None:
     before = _child_pids()
     build_tables_in_forks(_run_table, 20, 4, str(tmp_path / "rows"))
     assert _child_pids() <= before
+
+
+def test_live_objects_are_frozen_for_the_block_alone() -> None:
+    gc.unfreeze()
+    kept = [[index] for index in range(1000)]
+    with live_objects_frozen():
+        assert gc.get_freeze_count() >= len(kept)
+    assert gc.get_freeze_count() == 0, "the objects stayed out of the collector's reach"
+    gc.freeze()
+    try:
+        held = gc.get_freeze_count()
+        more = [[index] for index in range(1000)]
+        with live_objects_frozen():
+            assert gc.get_freeze_count() >= held + len(more)
+        assert gc.get_freeze_count() >= held, "objects another owner froze were released"
+    finally:
+        gc.unfreeze()
+
+
+def _frozen_count_table(run: int) -> pa.Table:
+    return pa.table({"frozen": [gc.get_freeze_count()]})
+
+
+def test_workers_hold_what_they_inherit_frozen(tmp_path) -> None:
+    """A worker's collections then walk only what it builds, and the calling process gets its objects back."""
+    gc.unfreeze()
+    built = build_tables_in_forks(_frozen_count_table, 6, 3, str(tmp_path / "rows"))
+    assert min(built["frozen"]) > 0
+    assert gc.get_freeze_count() == 0
 
 
 def _fail_on_seven(run: int) -> pa.Table:

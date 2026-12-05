@@ -74,8 +74,9 @@ Nothing beyond Halo and its pinned dependencies.
   container more than with the last change: earlier heads gave 1,656.5 to 3,181.4, 1,922.2 to 3,275.5 and
   1,645.6 to 3,126.9. Losses are equal up to rounding, not bit for bit.
 - The step-1 gradient norm at the two largest-batch points differs from the base's while the run's median and the
-  losses agree. The first version shows the same against this base, and the row's notes call a bf16 gradient of this
-  model unstable on single rows.
+  losses agree. One step per variant on the 2k batch 3 batch shows the norm kernels alone cause it, in the lower 20
+  layers, and that the kernel's gradient sits with upstream's formula in fp64 while upstream's fp32 norms land apart.
+  The manifest's notes hold the figures.
 - The head loss, selective recompute, the media tower layers on the host and the trainable parameter list run in
   single-process runs only. Selective recompute stands down beside
   `gradient_checkpointing_plan: auto`. Its kept layers overlap in idea with that existing Halo plan. The replayed LoRA

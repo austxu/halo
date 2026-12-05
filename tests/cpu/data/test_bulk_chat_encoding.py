@@ -170,20 +170,25 @@ def _encode(tokenizer, splits: DatasetDict, process_row=None, max_length: int = 
     )
 
 
-def test_rows_the_map_makes_otherwise_are_left_to_it(tmp_path) -> None:
-    """The first rows are compared against the row map's own before any worker starts."""
+@pytest.mark.parametrize("where", ["first", "last"])
+def test_rows_the_map_makes_otherwise_are_left_to_it(tmp_path, where) -> None:
+    """Rows from one end of a split to the other are compared against the row map's own before any worker starts."""
     tokenizer = _tokenizer("piecewise", "closed")
     real = build_chat_row_processor(
         tokenizer=tokenizer, max_length=4096, eos_token_ids=frozenset({tokenizer.eos_token_id}), **_RENDER_KWARGS
     )
+    splits = _splits()
+    odd_one = splits["train"]["id"][0 if where == "first" else -1]
 
     def one_id_more(row):
         out = real(row)
+        if row["id"] != odd_one:
+            return out
         return {"input_ids": [*out["input_ids"], 7], "attention_mask": [*out["attention_mask"], 1]}
 
-    assert _encode(tokenizer, _splits(), one_id_more) is None
+    assert _encode(tokenizer, splits, one_id_more) is None
     assert not os.path.exists(tmp_path / "cache")
-    assert _encode(tokenizer, _splits()) is not None
+    assert _encode(tokenizer, splits) is not None
 
 
 def _bos_adding_tokenizer():
@@ -220,8 +225,13 @@ def test_a_row_a_worker_cannot_render_fails_the_call() -> None:
     tokenizer = _tokenizer("piecewise", "closed")
     splits = _splits()
     conversations = _conversations()
-    conversations[40] = [{"role": "user", "content": None}]
-    tokenizer.chat_template = "{% for m in messages %}{{ m['content'].upper() }}<eos>{% endfor %}"
+    probed = set(np.linspace(0, len(conversations) - 1, chat_encoding._PROBE_ROWS).astype(np.int64).tolist())
+    unprobed = next(at for at in range(len(conversations)) if at not in probed)
+    conversations[unprobed] = [{"role": "narrator", "content": "aside"}]
+    tokenizer.chat_template = (
+        "{% for m in messages %}{{ m['content'] }}{% if m['role'] == 'narrator' %}{{ m['voice'].upper() }}{% endif %}"
+        "<eos>{% endfor %}"
+    )
     broken = Dataset.from_dict({"id": list(range(len(conversations))), "messages": conversations})
     with pytest.raises(RuntimeError, match="A forked table worker failed"):
         _encode(tokenizer, DatasetDict({"train": broken, "test": splits["test"]}))

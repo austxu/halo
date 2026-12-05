@@ -29,7 +29,6 @@ from halo.data.pipeline.map_cache_key import map_cache_file_name, stamp_cache_ke
 from halo.data.pipeline.map_column_types import has_json_columns
 from halo.data.pipeline.rejected_rows import dataset_total_size, is_valid_example, report_rejected_rows
 from halo.data.pipeline.text_encoding import (
-    PROBE_ROWS,
     RUNS_PER_WORKER,
     build_bulk_encoder,
     build_token_table,
@@ -43,6 +42,8 @@ logger = logging.getLogger(__name__)
 
 # What a tokenizer call returns for a text row, in the order the row map stores them.
 _ROW_COLUMNS = ["input_ids", "attention_mask"]
+# Rows of a split compared against the row map before any worker starts; each costs one call of the row map.
+_PROBE_ROWS = 32
 
 
 def supports_bulk_chat_encoding(
@@ -112,14 +113,15 @@ def _encode_run(
 
 
 def _matches_row_map(process_row: Callable, rows: Dataset, encode_run: Callable[..., pa.Table]) -> bool:
-    """Whether the first rows encode to what ``process_row`` and the rejected-row filter leave of them."""
-    count = min(PROBE_ROWS, len(rows))
-    mapped = [process_row(rows[at]) for at in range(count)]
+    """Whether :data:`_PROBE_ROWS` rows spread evenly from the first to the last encode to what ``process_row`` and
+    the rejected-row filter leave of them. A row between them that only the row map encodes otherwise goes unseen."""
+    probe = rows.select(np.unique(np.linspace(0, len(rows) - 1, _PROBE_ROWS).astype(np.int64)))
+    mapped = [process_row(row) for row in probe]
     if any(list(row) != _ROW_COLUMNS for row in mapped):
         return False
     kept = [row for row in mapped if is_valid_example(row)]
     expected = {name: [list(row[name]) for row in kept] for name in _ROW_COLUMNS}
-    return encode_run(0, rows=rows, bounds=np.array([0, count])).to_pydict() == expected
+    return encode_run(0, rows=probe, bounds=np.array([0, len(probe)])).to_pydict() == expected
 
 
 def _publish_rows(encode_run: Callable[..., pa.Table], rows: Dataset, num_proc: int, target: str) -> Dataset:
@@ -171,7 +173,8 @@ def encode_chat_splits(
     """COLLECTIVE: every split of ``dataset`` as the ``input_ids`` and ``attention_mask`` rows ``process_row`` (the
     chat row map under ``render_kwargs``, its columns removed by ``remove_columns``) and its rejected-row filter leave,
     in row order. None, on every rank and before anything is written, unless on each rank
-    :func:`supports_bulk_chat_encoding` holds and the first rows encode to what ``process_row`` makes of them."""
+    :func:`supports_bulk_chat_encoding` holds and a spread of each split's rows encodes to what ``process_row`` makes
+    of them."""
     matches = supports_bulk_chat_encoding(tokenizer, dataset, remove_columns)
     if matches:
         encode_run = functools.partial(

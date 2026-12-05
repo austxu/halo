@@ -296,8 +296,9 @@ workers where the tokenizer's call adds no special token to a render, as Gemma 4
 (`halo/data/pipeline/chat_encoding.py`). A worker renders each conversation through the chat template as the row map
 does, encodes a run's renders together, closes a last assistant turn the template left open and leaves out the rows
 over `max_length`. The load rank publishes each split as one Arrow file in the datasets cache, named from the row map's
-cache key, and the other ranks and a later launch read it back. Every rank first compares its first rows with the row
-map's own output, and unless all ranks agree, all of them map row by row. A tokenizer whose call prepends a BOS or
+cache key, and the other ranks and a later launch read it back. Every rank first compares 32 rows spread
+from the first to the last of each split with the row map's own output, and unless all ranks agree, all of them map
+row by row. A tokenizer whose call prepends a BOS or
 appends a suffix, a `Json`-typed column and a formatted or empty split keep the map.
 
 The workers call the tokenizer's Rust batch encoder. Where a BPE tokenizer hands its model whole texts, they encode

@@ -63,6 +63,7 @@ _INTERVAL_ROWS = 256
 # On the dense mask (empty for a mask SDPA serves), so every layer of a forward shares them and they are freed with it.
 _BLOCK_MASKS_ATTR = "_flex_sliding_block_masks"
 _DOCUMENTS_ATTR = "_flex_sliding_documents"
+_PLAIN_CAUSAL_ATTR = "_flex_sliding_plain_causal"
 # ``custom_mask_type`` of the mem-efficient kernel: causal from each document's first query and key.
 _CAUSAL_FROM_TOP_LEFT = 1
 
@@ -409,17 +410,37 @@ def _varlen_serves(query: torch.Tensor, key: torch.Tensor, attention_mask: torch
     )
 
 
+def _is_plain_causal(attention_mask: torch.Tensor | None, query: torch.Tensor, is_causal: bool | None) -> bool:
+    """No mask on a causal call, or a mask that hides exactly each query's later keys. Compared once per mask."""
+    if attention_mask is None:
+        return bool(is_causal) or is_causal is None
+    plain = getattr(attention_mask, _PLAIN_CAUSAL_ATTR, None)
+    if plain is None:
+        seq = query.shape[-2]
+        plain = attention_mask.shape == (query.shape[0], 1, seq, seq) and bool(
+            (attention_mask == torch.ones(seq, seq, dtype=torch.bool, device=attention_mask.device).tril()).all()
+        )
+        setattr(attention_mask, _PLAIN_CAUSAL_ATTR, plain)
+    return plain
+
+
 def _gemm_backward_serves(
-    module: torch.nn.Module, query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, is_causal: bool | None
+    module: torch.nn.Module,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    is_causal: bool | None,
 ) -> bool:
-    """An unmasked causal training call of a whole row, on 16-bit heads once autocast has cast them."""
+    """A causal training call of a whole row with no other mask, on 16-bit heads once autocast has cast them."""
     return (
         uses_gemm_attention_backward()
-        and (module.is_causal if is_causal is None else is_causal)
         and query.shape[-2] > 1
+        and query.shape[-2] == key.shape[-2]
         and torch.is_grad_enabled()
         and any(t.requires_grad for t in (query, key, value))
         and runs_gemm_backward(*to_autocast_dtype(query, key, value))
+        and _is_plain_causal(attention_mask, query, is_causal)
     )
 
 
@@ -455,8 +476,16 @@ def flex_sliding_attention(
     )
     scale = query.shape[-1] ** -0.5 if scaling is None else scaling
     # A training call it serves holds no score matrix for backward, which matmul attention does.
-    gemm_backward = (
-        mem_efficient_only and attention_mask is None and _gemm_backward_serves(module, query, key, value, is_causal)
+    # A sliding layer whose row fits its window is a causal one, and SDPA would run it on the same kernel.
+    in_window = (
+        eligible
+        and sliding_window is not None
+        and query.shape[-2] <= sliding_window
+        and query.shape[-1] == value.shape[-1]
+        and not torch.backends.cuda.flash_sdp_enabled()
+    )
+    gemm_backward = (in_window or (mem_efficient_only and attention_mask is None)) and _gemm_backward_serves(
+        module, query, key, value, attention_mask, is_causal
     )
     if (
         mem_efficient_only
@@ -541,7 +570,7 @@ def warm_flex_sliding_kernels(
         device = torch.device(f"cuda:{torch.cuda.current_device()}")
     if uses_gemm_attention_backward() and dtype in (torch.bfloat16, torch.float16):
         for call in sorted(attention_calls(model), key=str):
-            if call.window is None and call.head_dim > FLASH_MAX_HEAD_DIM and call.head_dim == call.v_head_dim:
+            if call.head_dim == call.v_head_dim and (call.window is None) == (call.head_dim > FLASH_MAX_HEAD_DIM):
                 q = torch.zeros(1, call.heads, 16, call.head_dim, device=device, dtype=dtype, requires_grad=True)
                 kv = torch.zeros(1, call.kv_heads, 16, call.head_dim, device=device, dtype=dtype, requires_grad=True)
                 causal_attention(q, kv, kv, call.scaling or call.head_dim**-0.5).sum().backward()

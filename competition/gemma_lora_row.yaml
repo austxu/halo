@@ -22,31 +22,5 @@
     status: ready
     fits: Not measured.
     notes: >-
-      Attention LoRA r64 (q, k, v, o) with non-reentrant gradient checkpointing in one process on one GPU; every other
-      key is the EP2 SFT row's.
-
-  - id: gemma4-26b-a4b-sft-lora-1gpu-noliger
-    category: step-time
-    method: sft
-    script: scripts/training/sft.py
-    recipe: scripts/benchmarks/reference/configs/gemma4-26b-a4b-sft-ep2.yaml
-    config: competition/gemma4-26b-a4b-sft-lora-1gpu-noliger.yaml
-    launcher: python
-    nproc: 1
-    dp: 1
-    unit: tokens
-    max_batch_tokens: 65536
-    env: {PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"}
-    model: {id: google/gemma-4-26B-A4B-it, revision: 4d7ae4984b7db7de8f8457170b3f1a419ee76d52}
-    dataset: *ultrachat
-    points:
-      - {seq: 1024, batch: 1}
-      - {seq: 1024, batch: 4}
-      - {seq: 2048, batch: 1}
-      - {seq: 2048, batch: 2}
-      - {seq: 4096, batch: 1}
-    status: ready
-    fits: Not measured.
-    notes: >-
-      Attention LoRA r64 (q, k, v, o) with non-reentrant gradient checkpointing in one process on one GPU; every other
+      Attention LoRA r64 (q, k, v, o) with gradient checkpointing in one process on one GPU; every other
       key is the EP2 SFT row's.

@@ -449,7 +449,7 @@ class RecomputePlan:
         finally:
             layer.gradient_checkpointing = True
         # What it wrote into a dict its checkpointed neighbours' closures hold too is emptied in ``end_step``.
-        self._shared_state.update((id(value), value) for value in kwargs.values() if type(value) is dict)
+        self._shared_state.update((id(value), value) for value in kwargs.values() if isinstance(value, dict))
         if measures:
             held = (self._read_memory(self._device, False).allocated - before) / self._tokens
             self._layer_measured_tokens[id(layer)] = self._tokens

@@ -69,6 +69,10 @@ class _Device:
         return kept, *replays
 
 
+class _SharedStates(dict):
+    """As transformers hands Gemma 4's layers their shared key/value states: a ``dict`` subclass."""
+
+
 class _Layer(GradientCheckpointingLayer):
     def forward(self, hidden):
         return hidden
@@ -149,7 +153,7 @@ def test_a_smaller_step_after_a_full_one_is_charged_its_own_peak():
 def test_a_kept_layer_leaves_no_graph_in_a_dict_every_layer_is_handed():
     """What ties the step's graph to the checkpointed layers' closures, which hold the dict too."""
     device = _steady()
-    shared = {"mask": torch.zeros(1)}
+    shared = _SharedStates(mask=torch.zeros(1))
     hidden = torch.zeros(TOKENS // 5, 5, 3)
 
     def writing(layer, hidden, shared):

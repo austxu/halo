@@ -288,6 +288,13 @@ def read_device_memory(device: torch.device, restart_peak: bool = False) -> Devi
     )
 
 
+def _carries_graph(value: object) -> bool:
+    """A tensor of an autograd graph, or a tuple or list holding one."""
+    if isinstance(value, tuple | list):
+        return any(_carries_graph(item) for item in value)
+    return isinstance(value, torch.Tensor) and value.grad_fn is not None
+
+
 def _row_tokens(args: tuple, kwargs: dict) -> int:
     """Rows times positions of the first ``[rows, positions, width]`` floating tensor a layer is called with."""
     for leaf in tree_leaves((args, kwargs)):
@@ -323,6 +330,7 @@ class RecomputePlan:
         # By layer, and by layer type for a layer not yet kept: the widest of its type seen so far.
         self._layer_bytes_per_token: dict[int | type, float] = {}
         self._layer_measured_tokens: dict[int, int] = {}
+        self._shared_state: dict[int, dict] = {}
         self._replay_bytes: dict[int, int] = {}
         self._replay_allowance: dict[int, int] = {}
         self._kept: frozenset[int] = frozenset()
@@ -386,11 +394,20 @@ class RecomputePlan:
     def end_step(self) -> None:
         """Read the peak of the step ``begin_step`` planned, after its backward. A fully checkpointed step gives the
         transient to reserve; a planned one gives what it spent as the device saw it, against what the plan charged.
-        The plan then rests until the next ``begin_step``, so a forward outside a training step spends nothing."""
+        The plan then rests until the next ``begin_step``, so a forward outside a training step spends nothing.
+
+        A kept layer runs in the step's own graph, so a tensor it leaves in a dict handed to every layer (Gemma 4's
+        shared key/value states) ties that graph to the checkpointed layers' closures, which hold the same dict: a
+        cycle through autograd nodes that Python's collector cannot see, a layer's keys and a mask leaked per step.
+        The graph's entries leave those dicts here, after the backward that needed them."""
         if self._device is None:
             return
         peak = self._read_memory(self._device, False).peak
         self._device = None
+        for state in self._shared_state.values():
+            for name in [name for name, value in state.items() if _carries_graph(value)]:
+                del state[name]
+        self._shared_state.clear()
         if self._calibrating:
             self._transient = max(self._transient, peak - self._start)
             self._calibrated_tokens = self._tokens
@@ -431,6 +448,8 @@ class RecomputePlan:
             output = call(layer, *args, **kwargs)
         finally:
             layer.gradient_checkpointing = True
+        # What it wrote into a dict its checkpointed neighbours' closures hold too is emptied in ``end_step``.
+        self._shared_state.update((id(value), value) for value in kwargs.values() if type(value) is dict)
         if measures:
             held = (self._read_memory(self._device, False).allocated - before) / self._tokens
             self._layer_measured_tokens[id(layer)] = self._tokens

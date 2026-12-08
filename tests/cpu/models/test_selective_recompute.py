@@ -146,6 +146,22 @@ def test_a_smaller_step_after_a_full_one_is_charged_its_own_peak():
     assert device.step() == full, "a peak left over from the crowded step would have rescaled every charge"
 
 
+def test_a_kept_layer_leaves_no_graph_in_a_dict_every_layer_is_handed():
+    """What ties the step's graph to the checkpointed layers' closures, which hold the dict too."""
+    device = _steady()
+    shared = {"mask": torch.zeros(1)}
+    hidden = torch.zeros(TOKENS // 5, 5, 3)
+
+    def writing(layer, hidden, shared):
+        shared["keys"] = (hidden.clone().requires_grad_() * 2, torch.zeros(1))
+
+    device.plan.begin_step(TOKENS, DEVICE)
+    assert device.plan.run_kept(device.layers[-1], writing, (hidden,), {"shared": shared})[0]
+    assert "keys" in shared, "the step's backward still reads it"
+    device.plan.end_step()
+    assert list(shared) == ["mask"]
+
+
 def test_the_plan_rests_between_steps_and_on_a_step_without_tokens():
     device = _steady()
     assert not device.plan.is_active

@@ -53,7 +53,7 @@ changes.
 | `halo/distributed/tensor_parallel/`, `halo/model_loading/parallel/tp.py` | `agent-docs/parallelism/tensor-parallelism.md` |
 | `halo/distributed/pipeline_parallel/` | `agent-docs/parallelism/pipeline-parallelism.md`, `agent-docs/reference/checkpoints.md`; the PP column and its footnotes in `agent-docs/models/README.md` and `human-docs/supported-matrix.md` |
 | `halo/model_loading/lazy_safetensors/`, `halo/model_loading/checkpoint_keys.py` | `agent-docs/parallelism/expert-parallelism.md`, `agent-docs/parallelism/pipeline-parallelism.md`, `agent-docs/reference/checkpoints.md` |
-| `halo/model_loading/parallel/lazy_plan.py`, `halo/model_loading/parallel/expert_fuser.py`, `halo/model_loading/parallel/ep.py`, `halo/model_loading/parallel/lazy_load.py`, `halo/models/gradient_checkpointing.py` | `agent-docs/parallelism/expert-parallelism.md` |
+| `halo/model_loading/parallel/lazy_plan.py`, `halo/model_loading/parallel/expert_fuser.py`, `halo/model_loading/parallel/ep.py`, `halo/model_loading/parallel/lazy_load.py`, `halo/models/gradient_checkpointing.py` | `agent-docs/parallelism/expert-parallelism.md`; the selective-recompute plan `agent-docs/optimization/peft.md` |
 | `halo/model_loading/parallel/pp.py` | `agent-docs/parallelism/pipeline-parallelism.md` |
 | `halo/model_loading/parallel/keyed_init.py` | `agent-docs/training-methods/pretraining.md`, `agent-docs/optimization/mtp-heads.md` |
 | `halo/distributed/{group_layout,mesh}.py` | `agent-docs/parallelism/multi-node.md`, `agent-docs/parallelism/data-parallelism.md`, `agent-docs/reference/architecture.md` |
@@ -98,6 +98,7 @@ changes.
 | `halo/models/introspection/unwrapping.py`, `halo/models/introspection/param_roles.py`, `halo/models/introspection/model_classes.py` | `agent-docs/reference/checkpoints.md`, `agent-docs/optimization/peft.md` |
 | `halo/models/introspection/module_tree.py` | `agent-docs/parallelism/data-parallelism.md` |
 | `halo/models/peft_adapters.py`, `halo/models/peft_targets.py`, `halo/distributed/lora_fold.py` | `agent-docs/optimization/peft.md` |
+| `halo/models/lora_update.py` | `agent-docs/optimization/peft.md`, `agent-docs/reference/configuration-reference.md` |
 | `halo/models/head_transform.py` | `agent-docs/models/adding-a-model.md`, `agent-docs/training-methods/async-grpo/performance.md`, `agent-docs/parallelism/pipeline-parallelism.md` |
 | `halo/models/media_placeholders.py` | `agent-docs/parallelism/pipeline-parallelism.md`; a model type declared there also that family's `agent-docs/models/` page where PP loads it |
 | `halo/trainers/full_logits_memory.py` | `agent-docs/training-methods/async-grpo/performance.md`, `agent-docs/training-methods/distillation/teacher-distillation.md`, `agent-docs/training-methods/distillation/self-distillation.md` |
@@ -135,6 +136,7 @@ changes.
 | `halo/kernels/fla_launch.py` | `agent-docs/models/qwen3_5.md`, `agent-docs/reference/configuration-reference.md` |
 | `halo/kernels/gated_delta_backward.py` | `agent-docs/models/qwen3_5.md`, `agent-docs/reference/troubleshooting.md` |
 | `halo/models/families/inkling2.py` | `agent-docs/models/inkling2.md` |
+| `halo/models/families/muse_glimmer.py` | `agent-docs/models/muse-glimmer.md`, `agent-docs/reference/configuration-reference.md`, `agent-docs/reference/troubleshooting.md`, `human-docs/environment-variables.md` |
 | `halo/model_loading/parallel/frozen_experts.py`, `halo/distributed/expert_parallel/moe_layer/frozen_banks.py` | `agent-docs/optimization/low-precision-moe-kernels.md` (Frozen expert banks); a family's release layout also its `agent-docs/models/` page |
 | `halo/model_loading/checkpoint_coverage.py` | `agent-docs/reference/checkpoints.md`, `agent-docs/reference/troubleshooting.md`; the full-weight loads under accelerate FSDP also `agent-docs/parallelism/data-parallelism.md` |
 | `halo/model_loading/dtype.py` | `agent-docs/models/README.md`, `agent-docs/reference/configuration-reference.md` |
@@ -182,6 +184,10 @@ changes.
 | `halo/kernels/moe_route_sort.py` | `agent-docs/optimization/grouped-gemm.md`, `agent-docs/infrastructure/deepep.md`, `agent-docs/parallelism/expert-parallelism.md`, `agent-docs/optimization/torch-compile.md`, `agent-docs/reference/troubleshooting.md` |
 | `halo/kernels/hyper_connection.py`, `halo/kernels/gated_residual.py`, `halo/models/hyper_connections.py`, `halo/models/families/qwen4_exp/gated_residual.py` | `agent-docs/optimization/hyper-connection-kernels.md`, `agent-docs/optimization/torch-compile.md`, `agent-docs/models/glm5-next.md`, `agent-docs/models/deepseek-v4.md`, `agent-docs/reference/configuration-reference.md`, `agent-docs/reference/troubleshooting.md`, `human-docs/environment-variables.md` |
 | `halo/kernels/logprobs.py` | `agent-docs/training-methods/preference/dpo.md`, `agent-docs/training-methods/preference/smpo.md`, `agent-docs/parallelism/pipeline-parallelism.md`, `agent-docs/parallelism/context-parallelism.md` |
+| `halo/kernels/head_cross_entropy.py` | `agent-docs/training-methods/sft.md`, `agent-docs/reference/configuration-reference.md`, `agent-docs/reference/troubleshooting.md`, `human-docs/environment-variables.md` |
+| `halo/kernels/gated_product.py` | `agent-docs/models/muse-glimmer.md`, `agent-docs/reference/configuration-reference.md`, `agent-docs/reference/troubleshooting.md` |
+| `halo/kernels/rotary_embedding.py` | `agent-docs/models/muse-glimmer.md`, `agent-docs/reference/configuration-reference.md`, `agent-docs/reference/troubleshooting.md` |
+| `halo/models/host_weights.py` | `agent-docs/optimization/peft.md`, `agent-docs/reference/configuration-reference.md`, `human-docs/environment-variables.md` |
 | `halo/kernels/fp32_matmul.py` | `agent-docs/models/glm5-next.md`, `agent-docs/optimization/flash-attention.md` |
 | `halo/models/attention/masked_matmul.py`, `halo/kernels/masked_softmax.py` | `agent-docs/optimization/flash-attention.md`, `agent-docs/models/glm5-next.md`, `agent-docs/reference/configuration-reference.md`, `agent-docs/reference/troubleshooting.md`, `human-docs/environment-variables.md` |
 | `halo/kernels/block_sparse_attention.py` | `agent-docs/optimization/flash-attention.md`, `agent-docs/models/qwen4_exp.md`, `agent-docs/reference/configuration-reference.md` |

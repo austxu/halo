@@ -41,6 +41,7 @@ from halo.models.attention.selection import (
     verify_live_sinks_carried,
 )
 from halo.models.families.inkling2 import apply_inkling2_patches
+from halo.models.families.muse_glimmer import apply_muse_glimmer_patches
 from halo.models.families.muse_spark import apply_muse_spark_patches
 from halo.models.families.nemotron_h import apply_nemotron_h_patches
 from halo.models.families.qwen4_exp.forwards import apply_qwen4_exp_patches, verify_qwen4_exp_patched
@@ -48,6 +49,7 @@ from halo.models.families.zaya import apply_zaya_patches
 from halo.models.hyper_connections import apply_hyper_connection_patches
 from halo.models.introspection.config_access import drop_toolkit_stamps, model_type_matches, narrow_to_text_config
 from halo.models.introspection.model_classes import auto_map_references, mapped_model_class
+from halo.models.lora_update import patch_lora_linear_forward
 from halo.models.moe.family_specs import find_moe_family_spec
 from halo.runtime.ranks import is_global_main_process
 
@@ -178,6 +180,9 @@ def apply_family_patches(model_config, attn_implementation: str | None) -> str |
     calls, so a wide-head model keeps the SDPA pin under it."""
     # Else a padded batch on Hopper loses optimizer steps to NaN query gradients, under any label that reaches SDPA.
     ensure_cudnn_sdpa_off_on_affected_hopper()
+    # Else every LoRA layer scales its update and adds it to the base output in passes of their own over that output,
+    # forward, in the checkpoint recompute and backward.
+    patch_lora_linear_forward()
     if attn_implementation == "sdpa" and has_head_dim_beyond_flash(model_config):
         patch_sdpa_for_wide_heads()
     # Else each forward's mask construction reads whether position_ids hold packed documents, for a mask flash ignores.
@@ -194,6 +199,10 @@ def apply_family_patches(model_config, attn_implementation: str | None) -> str |
     # Else its router matmuls fp32 hidden states against the weight the run dtype cast to bf16.
     if model_type_matches(model_config, "inkling2"):
         apply_inkling2_patches()
+    # Else each sandwich norm and each query and key norm of a layer runs some eight kernels over fp32 copies of its
+    # input, forward, in the checkpoint recompute and backward.
+    if model_type_matches(model_config, "muse_glimmer"):
+        apply_muse_glimmer_patches()
     # Else its residual gates, which transformers keeps in fp32, mix the residual stream in bf16 after the run dtype cast.
     if model_type_matches(model_config, "muse_spark"):
         apply_muse_spark_patches()

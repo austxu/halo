@@ -89,6 +89,18 @@ the default.
   - `HALO_QSA_KERNEL=off`: the QSA layers of Qwen3.8-Flash-Next, which go back
     to tiled SDPA.
   - `HALO_GATED_RESIDUAL_KERNELS=0`: the gated residuals of Qwen3.8-Flash-Next.
+  - `HALO_MUSE_GLIMMER_NORM_KERNELS=0`: the norms of Muse Glimmer's decoder layers.
+  - `HALO_MUSE_GLIMMER_GATE_KERNEL=0`: the gate product of Muse Glimmer's MLPs.
+  - `HALO_MUSE_GLIMMER_ROTARY_KERNEL=0`: the rotary position embedding of Muse Glimmer's attention.
+  - `HALO_SFT_FUSED_HEAD_LOSS=0`: the head and loss kernel of a single-GPU SFT
+    run with a frozen head, which goes back to full logits.
+  - `HALO_SELECTIVE_RECOMPUTE=0`: the memory a single-GPU SFT run spends on
+    skipping checkpoint recompute.
+  - `HALO_HOST_MEDIA_TOWERS=0`: the frozen vision layers that a single-GPU SFT
+    run moves to host memory. Set it for a dataset with images.
+  - `HALO_SFT_TRAINABLE_PARAMETER_LIST=0`: a single-GPU SFT run's clip and
+    gradient reset over its trainable parameters only. Set it if the run
+    unfreezes a parameter after its first step.
   - `HALO_FLEX_SLIDING=0` on every rank: FlexAttention on SDPA runs of
     sliding-window models such as Gemma 4 and Step-3.7. A `full_determinism`
     run of such a model on more than one GPU needs it too.

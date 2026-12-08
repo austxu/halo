@@ -314,6 +314,57 @@ the native expert adapters trainable again (`apply_expert_lora_trainability`) an
 an active adapter that trains holds, less the weights its variant keeps frozen, through PEFT's own `set_requires_grad`
 (`apply_cp_adapter_trainability`).
 
+## Fused LoRA update
+
+A PEFT LoRA `Linear` computes `base(x) + scaling * lora_B(lora_A(dropout(x)))`. That is the `lora_B` product, a scaled copy of it and a sum, each a pass over an output-sized tensor in the forward and again in the backward. Halo's forward lets the `lora_B` GEMM accumulate the scaled update into the base layer's output (`addmm_` with `alpha=scaling`), so an adapter costs its two GEMMs and nothing else. `halo/models/lora_update.py` patches it over PEFT's forward at load, and `HALO_LORA_FUSED_UPDATE=0` runs PEFT's.
+
+The fused forward takes a call whose base layer is a plain `nn.Linear` and whose input, base weight and adapter weights share one dtype. Autocast must be off or cast to that dtype. It accumulates every active adapter in turn. PEFT's forward runs every other call:
+
+- a disabled or merged layer, DoRA or another variant, a `lora_bias`;
+- a base layer that is not exactly `nn.Linear`, such as a `Conv1D` or a subclass, and a base PEFT wraps in a layer class of its own, as it does a bitsandbytes one;
+- a call with `adapter_names` or any other argument;
+- fp32 weights under bf16 autocast.
+
+The update is PEFT's up to rounding: the fused sum is rounded once, where PEFT rounds the product, its scaling and the sum. The tests hold the fused output and gradients within 1.5 times PEFT's own distance from an fp64 copy of PEFT's forward, in fp32 and bf16. `tests/cpu/models/test_lora_fused_update.py` holds that and every fallback, and `tests/gpu/models/test_lora_fused_update.py` holds it on CUDA and on a tiny Muse Glimmer under both checkpointing modes.
+
+### One gradient for the input
+
+The fused forward still reads its input twice, in the base product and in the dropout, so autograd computes two input-sized gradients and sums them: one more pass per adapted layer, 364 a step on a Muse Glimmer with seven adapted projections in 52 layers. With one active adapter on a bias-free frozen base, the layer is one autograd node (`_AdaptedProduct`). Its backward masks the adapter's input gradient and lets the frozen weight's GEMM accumulate into it (`addmm_`), so the sum never runs. `HALO_LORA_FUSED_INPUT_GRADIENT=0` keeps the form above.
+
+The node draws its mask with `torch.native_dropout`, the call `F.dropout` makes on CUDA, so the masks and every later draw are the stock ones; the GPU test compares them bit for bit. It takes a `lora_dropout` that is exactly `nn.Dropout` (not in place) or `nn.Identity`. The node supports no second derivative. Under [selective recompute](#selective-recompute) it holds the replay slot.
+
+## Selective recompute
+
+Under gradient checkpointing a decoder layer runs twice a step, and the second run repeats every frozen GEMM. A single-process SFT run spends memory it has measured to be free on skipping part of that (`RecomputePlan`, `halo/models/gradient_checkpointing.py`), in two ways:
+
+- **Replayed updates.** The fused forward's first pass caches a LoRA layer's output, base product and update together, on the recompute scope of the open checkpoint. The recompute returns that tensor and multiplies nothing. A custom autograd function saves the same tensors in either pass (the low-rank activation and `lora_B`, and under [one gradient for the input](#one-gradient-for-the-input) the masked input and its mask), so the backward is the one a recomputed forward gives: its gradients are the cached pass's, bit for bit. The widest inputs are cached first, since a cached byte spares GEMM time in proportion to the input width. The call must hold one active adapter on a bias-free base.
+- **Kept layers.** With every update cached, the last layers of the forward run unchecked while room remains. Their activations stay, backward frees them before any recompute allocates, and they cache no update. This spares the launches of a whole recompute, which pays where the host bounds the step.
+
+The plan never spends what merely happens to be free:
+
+- A step with more tokens than any before runs fully checkpointed. Its peak over its start is the transient the plan reserves from then on, beside `DEVICE_MARGIN` (4%) of the device. That step also counts the bytes of every cacheable output.
+- The budget of a later step is the memory in the process's reach, less the margin, the bytes held at the step's start and the transient, divided by `PLAN_SLACK` (1.05). A kept layer's cost is measured on the first one kept, which runs alone and is charged the whole transient.
+- The first planned step spends half the budget. Each step's peak is read after its backward. A step that spent more than it was charged scales every later charge by the ratio, and the plan spends the whole budget only after a step of measured costs.
+- The plan restarts the device's peak statistics when a step begins and reads them at the end of `training_step`, so each step is charged its own peak. A reader of `torch.cuda.max_memory_allocated` sees the latest step's peak, as it does under `enable_efficiency_metrics`.
+- A forward outside a training step, an evaluation included, caches and keeps nothing.
+
+It runs at world size 1 with `gradient_checkpointing: true`, in both checkpointing modes, and installs the recompute scopes itself. FSDP2 needs every rank to run a layer equally often, so a multi-process run plans nothing. A run with [`gradient_checkpointing_plan: auto`](../training-methods/callbacks.md#gradientcheckpointingplancallback) plans nothing either, since that plan spends the same free memory. The cached output shares the first pass's storage: a module that writes in place to a LoRA layer's output raises at the replay, naming the knob. One log line reports each change of plan. `HALO_SELECTIVE_RECOMPUTE=0` turns it off.
+
+On the Muse Glimmer 30B LoRA reference row on one H100, behind the [head cross-entropy kernel](../training-methods/sft.md#head-cross-entropy-kernel) that frees the room, it raised throughput by 17% at 4,096 tokens, 19% at 2,048, and 11% at each of the two full-card batches, with a peak reservation of 75.6 GiB of the 78.5 GiB in reach. At 1,024 tokens and batch 1, where the host bounds the step, replay alone gave nothing and the kept layers 3% to 11% between repeats. Losses match the fully checkpointed run's to rounding.
+
+`tests/cpu/models/test_selective_recompute.py` holds the plan against scripted device memory (the measured step, the ramp, replay by width, an overrun, a larger step) and holds a planned step of a tiny LoRA Muse Glimmer to the plain step's loss and gradients, counting layer runs and frozen products. `tests/gpu/models/test_lora_fused_update.py` holds the replayed update on CUDA.
+
+### Media tower layers held on the host
+
+What the plan spends is device memory, so a run it drives holds on the host the frozen media tower layers a text-only step never calls (`idle_weights_on_host`, `halo/models/host_weights.py`), for the length of `train()`:
+
+- **What moves.** Each outermost `nn.ModuleList` inside a tower or projector that `media_module_names` (`halo/models/introspection/module_tree.py`) finds and that trains nothing: 3.4 GiB of vision layers on Muse Glimmer 30B, which raised the reference row's throughput by 2% to 3.5% at 2,048 tokens and above.
+- **A media row.** The first call of a tower moves its stacks back for the rest of the run and logs a warning; the plan spends nothing in that step, which had measured its free memory without them. `HALO_HOST_MEDIA_TOWERS=0` holds them on the device from the start, which a run with media rows should set.
+- **Never moved.** The model's first parameter, which `model.device` reads; a tower with a trainable parameter or an adapter; anything on a device that is not CUDA.
+- **Cost.** The moved bytes in host memory, and parameters on two devices while `train()` runs. Every stack is back on its device when `train()` returns.
+- **Not done: the input embedding.** Looking a frozen, untied embedding table up on the host frees 2.5 GiB more on Muse Glimmer 30B and measured 8% to 11% slower at every point of 2,048 tokens and above: the module's norm then runs on the CPU and each step waits for the device.
+- **Tests.** `tests/cpu/models/test_host_weights.py` holds which stacks are chosen; `tests/gpu/models/test_host_weights.py` holds the moves, the restore on a media call and the knob.
+
 ## Measured cost
 
 Both tables measured on the Blackwell image, Halo 1.1.0 or earlier.

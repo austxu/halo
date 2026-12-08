@@ -56,9 +56,9 @@ _ROW_ONE_MINUS_BETA1 = tl.constexpr(6)
 _ROW_ONE_MINUS_BETA2 = tl.constexpr(7)
 # Each program binary-searches its launch's first-program row, one probe per halving: 8 probes at this cap.
 _MAX_TENSORS_PER_LAUNCH = 256
-# B200 and B300, where the multi-tensor launch is measured. Elsewhere each launch steps one tensor at TABLE_SIZE 1,
-# which compiles to a lone tensor's per-element code.
-_MULTI_TENSOR_LAUNCH_CAPABILITIES = frozenset({(10, 0), (10, 3)})
+# H100 and H200, B200 and B300, where the multi-tensor launch is measured. Elsewhere each launch steps one tensor at
+# TABLE_SIZE 1, which compiles to a lone tensor's per-element code.
+_MULTI_TENSOR_LAUNCH_CAPABILITIES = frozenset({(9, 0), (10, 0), (10, 3)})
 # A program's lookup and table reads run once for all its blocks (the two 1 - beta reads run per block), so a block
 # costs about what a lone launch's program does; more would leave a launch of small tensors too few programs to fill
 # the GPU.
@@ -387,7 +387,7 @@ def _eager_adam_bf16_step(
 
 class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
     """bf16 params take the fused Triton step (eager with ``use_triton=False`` or off CUDA), many per launch on
-    sm_100/103 and one elsewhere; fp32 params (``fp32_router`` / ``fp32_experts``) take plain AdamW."""
+    sm_90/100/103 and one elsewhere; fp32 params (``fp32_router`` / ``fp32_experts``) take plain AdamW."""
 
     def __init__(
         self,
@@ -411,6 +411,20 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
         require_param_names(self.param_groups, type(self).__name__)
         self._use_triton = use_triton
         self._grad_scale: Tensor | None = None
+        # Moments first allocated in a step land between that step's gradients and activations, and pin the memory
+        # those free for the rest of the run. Their memory is taken here instead, beside the parameters, and the first
+        # step adopts it, so the optimizer still starts with no state. A parameter off CUDA may move before that step.
+        self._reserved_moments = {
+            p: (torch.zeros_like(p), torch.zeros_like(p))
+            for group in self.param_groups
+            for p in group["params"]
+            if p.is_cuda
+        }
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        # The loaded moments take the place of the reserved ones.
+        self._reserved_moments.clear()
+        super().load_state_dict(state_dict)
 
     def defer_grad_scale(self, scale: Tensor) -> None:
         """Multiply every gradient by ``scale`` (a device fp32 scalar) once, inside the next :meth:`step`. Each is
@@ -443,8 +457,8 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                 state = self.state[p]
                 if not state:
                     state["step"] = 0
-                    state["exp_avg"] = torch.zeros_like(p)
-                    state["exp_avg_sq"] = torch.zeros_like(p)
+                    moments = self._reserved_moments.pop(p, None) or (torch.zeros_like(p), torch.zeros_like(p))
+                    state["exp_avg"], state["exp_avg_sq"] = moments
                 state["step"] += 1
                 if p.grad is None:
                     continue
@@ -506,6 +520,8 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                 _fused_adam_bf16_step(launch, grad_scale, skip)
         if fused_params:
             torch.autograd.graph.increment_version(fused_params)
+        # What a state written in from outside left unadopted.
+        self._reserved_moments.clear()
         return loss
 
 

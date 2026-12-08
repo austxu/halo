@@ -3,6 +3,9 @@ metrics, folded across the world once per log."""
 
 import inspect
 import logging
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
 
@@ -12,23 +15,45 @@ from transformers import Trainer
 from trl import SFTTrainer
 from trl.trainer.utils import entropy_from_logits
 
+from halo.callbacks.gradient_checkpointing_plan import GradientCheckpointingPlanCallback
 from halo.distributed.context_parallel.sequence_chunks import cp_local_targets, cp_shift_against_full_labels
-from halo.kernels.logprobs import LABEL_IGNORE_INDEX
+from halo.env import env_flag
+from halo.kernels.head_cross_entropy import head_cross_entropy, warm_head_cross_entropy
+from halo.kernels.logprobs import LABEL_IGNORE_INDEX, shift_labels_left
 from halo.model_loading.tokenizer_setup import resolve_tokenizer
 from halo.models.attention.tree_plan import TREE_ATTENTION_KEY
+from halo.models.gradient_checkpointing import (
+    enable_scoped_gradient_checkpointing,
+    recompute_plan,
+    uses_selective_recompute,
+)
+from halo.models.host_weights import idle_weights_on_host
 from halo.models.introspection.unwrapping import base_transformers_model
 from halo.models.moe.balancing import expert_load_token_weights
 from halo.models.moe.config_fields import require_router_aux_loss_coef
 from halo.models.mtp.acceptance import MTP_ACCEPTANCE_GREEDY, MTP_ACCEPTANCE_TV, MTP_SCORED_POSITIONS, MTP_TOP1
-from halo.runtime.ranks import is_global_main_process
+from halo.models.mtp.head import find_mtp_head
+from halo.runtime.ranks import get_global_world_size, is_global_main_process
 from halo.trainers.construction.ctor_slots import get_ctor_arg, get_ctor_config, resolve_ctor_positions
 from halo.trainers.construction.trainer_rules import reject_cp_packed_collator, reject_multi_document_collator
 from halo.trainers.distributed_trainer import DistributedTrainerMixin
+from halo.trainers.hidden_state_forward import HiddenStateForwardMixin, ProjectedModel
 from halo.trainers.metrics.world_metrics import WorldMetrics
 
 logger = logging.getLogger(__name__)
 
 _CTOR_POSITIONS = resolve_ctor_positions(SFTTrainer, "model", "args", "data_collator", "train_dataset")
+
+
+@dataclass(frozen=True)
+class FusedHeadLossOutput:
+    """What the fused head loss returns where a model output would be: the loss and the sums its metrics need over
+    ``targets`` scored positions. No logits exist."""
+
+    loss: torch.Tensor
+    correct: torch.Tensor
+    entropy_sum: torch.Tensor
+    targets: torch.Tensor
 
 
 def _hand_trl_a_row_stand_in(ctor_args: tuple, kwargs: dict) -> tuple[tuple, dict, torch.utils.data.Dataset | None]:
@@ -69,6 +94,38 @@ def _replace_chunked_nll_loss_type(training_args) -> None:
     training_args.loss_type = "nll"
 
 
+def uses_fused_head_loss() -> bool:
+    return env_flag("HALO_SFT_FUSED_HEAD_LOSS", True)
+
+
+def uses_trainable_parameter_list() -> bool:
+    return env_flag("HALO_SFT_TRAINABLE_PARAMETER_LIST", True)
+
+
+@contextmanager
+def _train_mode_held(model: torch.nn.Module, trainable: list[torch.nn.Parameter]) -> Iterator[None]:
+    """Inside, ``model.train()`` on a model whose root is already in train mode and ``model.zero_grad()`` skip their
+    walk over every module: the first returns at once and the second clears ``trainable`` only. ``model.eval()`` and
+    ``zero_grad(set_to_none=False)`` keep the stock walk."""
+    model.train()
+
+    def train(mode: bool = True) -> torch.nn.Module:
+        return model if mode and model.training else type(model).train(model, mode)
+
+    def zero_grad(set_to_none: bool = True) -> None:
+        if not set_to_none:
+            type(model).zero_grad(model, set_to_none)
+            return
+        for parameter in trainable:
+            parameter.grad = None
+
+    model.train, model.zero_grad = train, zero_grad
+    try:
+        yield
+    finally:
+        del model.train, model.zero_grad
+
+
 @torch.no_grad()
 def _record_loss_metrics(
     metrics: WorldMetrics, outputs, inputs, labels, cp_shard: tuple[int, int] | None, *, training: bool
@@ -76,7 +133,10 @@ def _record_loss_metrics(
     """No collective and no host read. ``cp_shard`` is ``(cp_rank, cp_size)`` when the forward covers its chunk alone;
     a non-final rank's last position then predicts the next chunk's first token, as in the loss."""
     logits = getattr(outputs, "logits", None)
-    if labels is not None and logits is not None:
+    if isinstance(outputs, FusedHeadLossOutput):
+        metrics.fraction("mean_token_accuracy", outputs.correct, outputs.targets)
+        metrics.fraction("entropy", outputs.entropy_sum, outputs.targets)
+    elif labels is not None and logits is not None:
         if cp_shard is not None:
             shift_logits, shift_labels = cp_shift_against_full_labels(logits, labels, *cp_shard)
         else:
@@ -114,7 +174,7 @@ def _record_loss_metrics(
         metrics.sum(MTP_SCORED_POSITIONS, acceptance.positions)
 
 
-class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
+class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SFTTrainer):
     SUPPORTS_CP = True
     SUPPORTS_HYBRID_CP = True
     # Canonical last-stage loss; the PP-incompatible knobs are rejected in _split_pipeline_stage.
@@ -129,6 +189,10 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
     # False for a subclass whose own loss records none of the loss metrics below: their per-log flush would be a
     # world collective carrying nothing.
     RECORDS_LOSS_METRICS: ClassVar[bool] = True
+    # All resolved when training starts, on the model, arguments and callbacks the run then holds.
+    _fused_head: ProjectedModel | None = None
+    _selective_recompute: bool = False
+    _trainable_parameters: list[torch.nn.Parameter] | None = None
 
     def __init__(self, *args, **kwargs):
         _replace_chunked_nll_loss_type(get_ctor_config(args, kwargs, _CTOR_POSITIONS))
@@ -149,6 +213,40 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
 
         self._loss_metrics = {"train": WorldMetrics(), "eval": WorldMetrics()}
 
+    def train(self, *args, **kwargs):
+        self._fused_head = self._resolve_fused_head()
+        self._selective_recompute = self._uses_selective_recompute()
+        with ExitStack() as held:
+            if self._selective_recompute:
+                # A replayed GEMM is cached in the scope its checkpoint's two passes share.
+                enable_scoped_gradient_checkpointing(
+                    self.model, gradient_checkpointing_kwargs=self.args.gradient_checkpointing_kwargs or {}
+                )
+                # The plan spends device memory. A media tower coming back mid-step takes what the step had planned
+                # with, so that step spends nothing.
+                held.enter_context(
+                    idle_weights_on_host(
+                        self.model, on_media_restore=lambda: recompute_plan.begin_step(0, self.accelerator.device)
+                    )
+                )
+            if uses_trainable_parameter_list() and get_global_world_size() == 1:
+                # The loop's three walks over every module per step cost a LoRA step on short rows a tenth of its time.
+                self._trainable_parameters = []
+                held.callback(setattr, self, "_trainable_parameters", None)
+                held.enter_context(_train_mode_held(self.model, self._trainable_parameters))
+            return super().train(*args, **kwargs)
+
+    def training_step(self, model, inputs, num_items_in_batch=None):
+        if self._trainable_parameters is not None and not self._trainable_parameters:
+            # Listed at the first step, after every callback and resume that may add or unfreeze a parameter.
+            self._trainable_parameters.extend(p for p in self.model.parameters() if p.requires_grad)
+        if not self._selective_recompute or "input_ids" not in inputs:
+            return super().training_step(model, inputs, num_items_in_batch)
+        recompute_plan.begin_step(inputs["input_ids"].numel(), self.accelerator.device)
+        loss = super().training_step(model, inputs, num_items_in_batch)
+        recompute_plan.end_step()
+        return loss
+
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         """Under CP, the wrapper's loss on this rank's chunk. Metrics are recorded for the once-per-log flush, where
         TRL gathers and reads them per micro-batch."""
@@ -164,6 +262,10 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
         if cp_shard is not None:
             # No num_items_in_batch: per-token loss scaling is wrong under CP.
             loss, outputs = Trainer.compute_loss(self, model, inputs, return_outputs=True)
+        elif self._fused_head is not None and model.training and labels is not None:
+            tree_plan = inputs.get(TREE_ATTENTION_KEY)
+            with expert_load_token_weights(None if tree_plan is None else tree_plan["leaf_count"]):
+                loss, outputs = self._fused_head_loss(model, inputs, num_items_in_batch)
         else:
             self._add_trl_forward_inputs(inputs, prediction_loss_only)
             tree_plan = inputs.get(TREE_ATTENTION_KEY)
@@ -177,6 +279,102 @@ class DistributedSFTTrainer(DistributedTrainerMixin, SFTTrainer):
             self._loss_metrics["train" if training else "eval"], outputs, inputs, labels, cp_shard, training=training
         )
         return (loss, outputs) if return_outputs else loss
+
+    def _clip_grad_norm(self, model):
+        """Over the parameters that were trainable at the first step, the only ones holding a gradient."""
+        if self._trainable_parameters is None:
+            return super()._clip_grad_norm(model)
+        return self.accelerator.clip_grad_norm_(self._trainable_parameters, self.args.max_grad_norm)
+
+    def _uses_selective_recompute(self) -> bool:
+        """Single-process only, as the plan's layer choices are rank-local and FSDP2 needs every rank to run a layer
+        equally often; and never beside ``gradient_checkpointing_plan: auto``, which spends the same free memory."""
+        return (
+            uses_selective_recompute()
+            and get_global_world_size() == 1
+            and bool(self.args.gradient_checkpointing)
+            and not any(
+                isinstance(callback, GradientCheckpointingPlanCallback) for callback in self.callback_handler.callbacks
+            )
+        )
+
+    def _resolve_fused_head(self) -> ProjectedModel | None:
+        """The backbone and frozen output embedding a training step's loss is computed from under
+        ``HALO_SFT_FUSED_HEAD_LOSS``, or None where the model's own forward keeps computing it: any run of more than
+        one process, CP and PP, a loss the forward adds terms to or replaces (Liger, a router aux loss, an MTP head, a
+        label smoother, ``compute_loss_func``, a ``loss_type`` other than ``nll``, a subclass whose loss reads the
+        logits), and a head that trains, carries an
+        adapter or a bias, or holds another dtype than the autocast one. Warms the kernel for the head it returns."""
+        if not uses_fused_head_loss() or get_global_world_size() != 1:
+            return None
+        args = self.args
+        own_loss = (
+            self.parallelism_config.is_cp_mode
+            or self._pp_runner is not None
+            or args.use_liger_kernel
+            or self.aux_loss_enabled
+            or self.label_smoother is not None
+            or self.compute_loss_func is not None
+            or self.LOSS_READS_LOGITS
+            or getattr(args, "loss_type", "nll") != "nll"
+            or find_mtp_head(self._top_level_model()) is not None
+        )
+        if own_loss:
+            return None
+        try:
+            projected = self._resolve_projected_model(self._top_level_model())
+        except (TypeError, ValueError) as reason:
+            logger.info(f"HALO_SFT_FUSED_HEAD_LOSS: the model's forward computes the loss ({reason}).")
+            return None
+        head = projected.head
+        weight = getattr(head.linear, "weight", None)
+        autocast_dtype = torch.bfloat16 if args.bf16 else torch.float16 if args.fp16 else None
+        plain_frozen_head = (
+            head.tuner is None
+            and type(head.linear) is torch.nn.Linear
+            and head.linear.bias is None
+            and type(weight) is torch.nn.Parameter
+            and not weight.requires_grad
+            and autocast_dtype in (None, weight.dtype)
+        )
+        if not plain_frozen_head:
+            return None
+        warm_head_cross_entropy(weight.device, weight.dtype, head.transform.softcap)
+        return projected
+
+    def _fused_head_loss(self, model, inputs, num_items_in_batch) -> tuple[torch.Tensor, FusedHeadLossOutput]:
+        """``Trainer.compute_loss``'s loss for a training batch with the next-token cross-entropy taken from the last
+        hidden state (``head_cross_entropy``), normalized as that method normalizes the forward's."""
+        labels = inputs["labels"]
+        forward_inputs = {name: value for name, value in inputs.items() if name != "labels"}
+        loss_sum, entropy_sum, correct = self._chunked_forward_redirection(
+            model, self.accelerator.unwrap_model(model), self._fused_head_terms, labels=labels, **forward_inputs
+        )
+        targets = (labels[:, 1:] != LABEL_IGNORE_INDEX).sum()
+        counts_items = self.model_accepts_loss_kwargs and num_items_in_batch is not None
+        loss = loss_sum / (num_items_in_batch if counts_items else targets)
+        if counts_items and self.args.average_tokens_across_devices:
+            loss = loss * (self.accelerator.num_processes if self.args.n_gpu <= 1 else self.args.n_gpu)
+        return loss, FusedHeadLossOutput(loss, correct, entropy_sum, targets)
+
+    def _fused_head_terms(self, *, labels: torch.Tensor, **forward_inputs) -> tuple[torch.Tensor, ...]:
+        """``(loss sum, entropy sum, correct count)`` over the batch's scored positions; runs inside the wrapper's
+        forward."""
+        hidden = self._backbone_last_hidden_state(self._fused_head.backbone, **forward_inputs)
+        if hidden.shape[:2] != labels.shape:
+            raise ValueError(
+                f"HALO_SFT_FUSED_HEAD_LOSS scores one position per label, and the backbone returned "
+                f"{tuple(hidden.shape[:2])} positions for labels {tuple(labels.shape)} (a prompt-learning adapter "
+                f"prepends positions). Set HALO_SFT_FUSED_HEAD_LOSS=0 for this run."
+            )
+        head = self._fused_head.head
+        return head_cross_entropy(
+            head.transform.scale_hidden(hidden),
+            head.transform.kept_rows(head.linear.weight, None)[0],
+            shift_labels_left(labels),
+            logit_scale=head.transform.logit_scale,
+            softcap=head.transform.softcap,
+        )
 
     def _add_trl_forward_inputs(self, inputs, prediction_loss_only: bool | None) -> None:
         """The forward inputs ``SFTTrainer.compute_loss`` adds: router logits where TRL weighs the aux loss and, under

@@ -31,7 +31,7 @@ A resumed run restores `step` with the optimizer state, so it rounds exactly as 
 
 ## Fused launch
 
-On sm_100 and sm_103 (B200, B300) one launch steps up to 256 bf16 parameters that share a device, dtypes and launch specialization, so a step costs a few launches whatever the parameter count. A launch goes out as soon as its 256 are collected, while the host builds the rest. On any other GPU, Hopper included, each launch steps one parameter. The optimizer's build line names the step the run's bf16 parameters take: `fused Triton step, up to 256 per launch`, `up to 1 per launch`, or `eager step` off CUDA.
+On sm_90 (H100, H200), sm_100 and sm_103 (B200, B300) one launch steps up to 256 bf16 parameters that share a device, dtypes and launch specialization, so a step costs a few launches whatever the parameter count. A launch goes out as soon as its 256 are collected, while the host builds the rest. On any other GPU each launch steps one parameter. The optimizer's build line names the step the run's bf16 parameters take: `fused Triton step, up to 256 per launch`, `up to 1 per launch`, or `eager step` off CUDA.
 
 A per-step table, copied to the device pinned and non-blocking, holds one row per tensor: its local-shard offsets, element count, scalars, seed and first program. Each program steps up to 16 consecutive 1024-element blocks of one tensor, which it finds by binary search over the first-program column (8 probes at the cap). The block's index within its tensor keys the Philox counter, so every element draws the noise a launch over its tensor alone would, and the result is bit-identical to stepping each tensor in its own launch.
 
@@ -40,6 +40,14 @@ Every launch on a device searches a table of that device's launch width and leav
 The kernel is capped at a lone launch's 32 registers, so an SM holds as many of its programs as of a lone launch's. Each tensor gets the specialization Triton's launcher would give it alone: whether its element count is a multiple of 16, and which of its four local tensors start 16-byte aligned. It therefore compiles to its lone launch's per-element code, with the same vector widths and register layout.
 
 The compiled FMA association of an element depends on its register, so a launch hinted with any other alignment can change the element's last bit. Most LLM parameters and FSDP2 shards are aligned throughout, and an FSDP2 grad view shifted off the boundary keeps its parameter and moments vectorized. The step refuses a local shard that is not contiguous or not element-aligned, which the kernel's flat indexing would misread.
+
+## Moment placement
+
+For each parameter on CUDA the optimizer takes the two moments' memory when it is built, and the first step adopts it. `optimizer.state` stays empty until that step, so a restore and a warm restart see a fresh optimizer as they did, and `load_state_dict` drops the reservation. A parameter still on the CPU gets its moments in its first step.
+
+Moments first allocated in a step land in the free blocks between that step's gradients and activations. Once the gradients are freed, the moments pin their memory in pieces the allocator cannot return to the device.
+
+The reference row `muse-glimmer-30b-sft-lora-1gpu` shows it at 3 × 2,048 tokens on one H100, a batch that fills the card to within 2 MiB (Halo 1.3.0, `expandable_segments`). Built in the first step, the moments left 387 MiB of the small pool free in pieces of 1 to 4 MiB, and the 312 moments of 2.4 MiB lay scattered among the activations. Reserved, they sit beside the weights and the small pool's free space lies in two blocks of 50 MiB and more. With the norm kernels and the fused LoRA update on, the first layout ran out of memory there holding 514 MiB it could not return, and the second fits.
 
 ## Clipping and skipping inside the step
 
@@ -54,6 +62,8 @@ The host bookkeeping (`state["step"]` and first-step state) still moves until `s
 Measured on Halo 1.1.0 or earlier, except the fused launch.
 
 The fused launch, checked bit for bit against one tensor per launch, gains 4.1% under FSDP2, 2.1% at ep1 and 1.5% at ep8, and changes ep2 by −0.1% (Halo 1.2.0, 8× B300, 4,096-token sequences). The fixed launch table compiles no variant mid-run, which holds the worst ep8 step to 1.01× the median, against 1.44–1.48× on a table that grows.
+
+On one H100, a step over the 728 LoRA tensors of Muse Glimmer 30B's r64 recipe (383M bf16 parameters) takes 2.1 ms of GPU time in 3 launches against 4.1 ms in 728, with the same bits (Halo 1.3.0). `tests/gpu/optimizers/test_adamw_bf16_fused.py` passes there at its own shapes, single rank.
 
 On GPT-OSS-20B, AdamWBF16 steps in 31.8 ms against 62.0 ms for `adamw_torch_fused` (−49%), at the same 134.2 GB peak and the same bf16 (4B) state dtype. The model has 24 layers, 32 experts and 20.91B parameters, about 14B of them trainable with the first 8 layers frozen, on one B300 (SM103) in the Blackwell image.
 
@@ -137,11 +147,17 @@ torchrun --nproc_per_node=1 tests/gpu/optimizers/test_adamw_bf16.py
 # Fused launch vs per-tensor launches, bit for bit, incl. FSDP2 shards, resume and Qwen3-8B scale (2 GPUs)
 torchrun --nproc_per_node=2 tests/gpu/optimizers/test_adamw_bf16_fused.py
 
-# Launch tables, the kernel comparison under Triton's interpreter, the per-element code compiled for sm_90, sm_100 and sm_103 (CPU)
+# Launch tables, the kernel comparison under Triton's interpreter, the per-element code compiled for sm_89, sm_90, sm_100 and sm_103 (CPU)
 python tests/cpu/optimizers/test_adamw_bf16_fused_launch.py
 
 # The device skip flag on every path of AdamWBF16 and Muon, interpreted for the Triton ones (CPU)
 python tests/cpu/optimizers/test_device_step_skip.py
+
+# Reserved moments: which parameters, the adoption in the first step, a loaded state (CPU)
+python tests/cpu/optimizers/test_adamw_bf16_reserved_moments.py
+
+# Reserved moments on CUDA: a step's gradients go back to the device, same bits as moments built in the step (single GPU)
+torchrun --nproc_per_node=1 tests/gpu/optimizers/test_adamw_bf16_moment_placement.py
 
 # EP end-to-end + SR correctness under EP=8 (8 GPUs)
 torchrun --nproc_per_node=8 \

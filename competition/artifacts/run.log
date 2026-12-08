@@ -1,0 +1,85 @@
+[compare] scratch root /root/scratch/reference (from --root)
+[compare] muse-glimmer-30b-sft-lora-1gpu: 72 measured launches, up to 36 largest-batch probes and 2 discarded warm-up launches, each a model load and 25 steps. A launch an earlier run of the same base, head and kit finished is read back.
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/1024x1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 2 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/1024x2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 4 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/1024x4
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 8 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/1024x8
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 6 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/1024x6
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 7 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/1024x7
+[compare] seq 1k, batch max: the base fits batch 6
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/2048x1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 2 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/2048x2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 4 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/2048x4
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 3 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/2048x3
+[compare] seq 2k, batch max: the base fits batch 3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 4k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/4096x1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 4k, batch 2 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/4096x2
+[compare] seq 4k, batch max: the base fits batch 1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 8k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/8192x1
+[compare] seq 8k, batch max: the base fits batch - (not even 1)
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 16k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/16384x1
+[compare] seq 16k, batch max: the base fits batch - (not even 1)
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 32k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/max-batch/32768x1
+[compare] seq 32k, batch max: the base fits batch - (not even 1)
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x1/warm-up-head
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x1/warm-up-base
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x1/base-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x1/head-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x1/head-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x1/base-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x1/base-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x1/head-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 6 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x6/head-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 6 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x6/base-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 6 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x6/base-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 6 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x6/head-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 6 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x6/head-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 1k, batch 6 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/1024x6/base-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x1/base-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x1/head-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x1/head-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x1/base-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x1/base-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x1/head-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 3 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x3/head-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 3 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x3/base-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 3 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x3/base-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 3 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x3/head-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 3 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x3/head-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 2k, batch 3 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/2048x3/base-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 4k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/4096x1/base-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 4k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/4096x1/head-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 4k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/4096x1/head-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 4k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/4096x1/base-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 4k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/4096x1/base-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 4k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/4096x1/head-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 8k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/8192x1/head-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 8k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/8192x1/base-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 8k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/8192x1/base-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 8k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/8192x1/head-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 8k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/8192x1/head-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 8k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/8192x1/base-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 16k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/16384x1/base-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 16k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/16384x1/head-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 16k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/16384x1/head-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 16k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/16384x1/base-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 16k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/16384x1/base-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 16k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/16384x1/head-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 32k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/32768x1/head-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 32k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/32768x1/base-1
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 32k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/32768x1/base-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 32k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/32768x1/head-2
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 32k, batch 1 head in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/32768x1/head-3
+[compare] muse-glimmer-30b-sft-lora-1gpu seq 32k, batch 1 base in /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/32768x1/base-3
+muse-glimmer-30b-sft-lora-1gpu: base f954f04cc568, head 2488a35306b7
+point                    base tokens/s/GPU   head tokens/s/GPU  speedup  base GiB  head GiB  checks
+seq 1k, batch 1                    1,102.4             2,111.5    1.915      61.1      71.4  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 1k, batch 6                    1,573.5             3,574.9    2.272      78.0      74.5  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 2k, batch 1                    1,864.8             3,390.5    1.818      64.4      73.0  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 2k, batch 3                    1,793.3             3,524.1    1.965      78.0      74.5  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 4k, batch 1                    2,149.9             3,613.6    1.681      71.2      74.4  finite_loss ok, batch_digests ok, order ok, data ok, step1_loss ok, loss_band ok, loss_mean ok
+seq 8k, batch 1                          -             3,378.9        -         -      74.6  does not fit on base
+seq 16k, batch 1                         -             3,119.8        -         -      74.9  does not fit on base
+seq 32k, batch 1                         -                   -        -         -         -  does not fit on base and head
+gain (geometric mean over 5 of 8 points): 1.921 (+92.1%, 5 points outside noise)
+[compare] wrote /root/scratch/reference/results/muse-glimmer-30b-sft-lora-1gpu/result.json

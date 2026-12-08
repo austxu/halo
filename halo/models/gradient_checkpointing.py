@@ -1,22 +1,31 @@
 """Recompute scopes shared by an activation checkpoint's two passes, and the gradient-checkpointing enable that
 installs them. A scope makes the pass count an exact recompute signal and lets a layer replay first-pass results. Also
-the input a reentrant checkpoint needs for its layer's trainable parameters to take a gradient, and the forward
-replacement that keeps a transformers layer checkpointing."""
+the input a reentrant checkpoint needs for its layer's trainable parameters to take a gradient, the forward
+replacement that keeps a transformers layer checkpointing, and the plan that keeps the last layers' activations
+where the device has measured room for them."""
 
 from __future__ import annotations
 
 import functools
 import inspect
-import logging
 import threading
 from collections.abc import Callable
+from typing import NamedTuple
 
 import torch
 import torch.nn as nn
 from torch.utils._pytree import tree_leaves
 from transformers.modeling_layers import GradientCheckpointingLayer
 
-logger = logging.getLogger(__name__)
+from halo.env import env_flag
+from halo.log import info_logger
+
+logger = info_logger(__name__)
+
+# The share of the device no plan spends: what the allocator loses to fragmentation.
+DEVICE_MARGIN = 0.04
+# What a plan charges is its measured bytes times this.
+PLAN_SLACK = 1.05
 
 _local = threading.local()
 
@@ -250,12 +259,224 @@ def _with_gradient_carrying_input(layer: GradientCheckpointingLayer, args: tuple
     )
 
 
+def uses_selective_recompute() -> bool:
+    return env_flag("HALO_SELECTIVE_RECOMPUTE", True)
+
+
+class DeviceMemory(NamedTuple):
+    """Bytes: in live tensors now, at their highest so far, within this process's reach, and on the device."""
+
+    allocated: int
+    peak: int
+    reachable: int
+    total: int
+
+
+def read_device_memory(device: torch.device, restart_peak: bool = False) -> DeviceMemory | None:
+    """None off CUDA. Reads counters only, with no synchronization; ``restart_peak`` first restarts the device's peak
+    statistics, as the efficiency callback does at each step."""
+    if device.type != "cuda":
+        return None
+    if restart_peak:
+        torch.cuda.reset_peak_memory_stats(device)
+    free, total = torch.cuda.mem_get_info(device)
+    return DeviceMemory(
+        torch.cuda.memory_allocated(device),
+        torch.cuda.max_memory_allocated(device),
+        free + torch.cuda.memory_reserved(device),
+        total,
+    )
+
+
+def _row_tokens(args: tuple, kwargs: dict) -> int:
+    """Rows times positions of the first ``[rows, positions, width]`` floating tensor a layer is called with."""
+    for leaf in tree_leaves((args, kwargs)):
+        if isinstance(leaf, torch.Tensor) and leaf.is_floating_point() and leaf.dim() == 3:
+            return leaf.shape[0] * leaf.shape[1]
+    return 0
+
+
+class RecomputePlan:
+    """Per training step, what a checkpoint recompute is spared where the device has measured room for it. A frozen
+    GEMM's output is cached by its first pass and replayed (``replays``), the widest inputs first, as a cached byte
+    spares GEMM time in proportion to the input width. With every such output cached, the last layers of the forward
+    run unchecked (``run_kept``): their activations stay, backward frees them before any recompute, and their GEMMs
+    cache nothing.
+
+    The budget is measured, never what happens to be free: a step with more tokens than any before runs fully
+    checkpointed, and its transient (peak minus the step's start) is reserved from then on next to
+    :data:`DEVICE_MARGIN` of the device; that step also counts the bytes of each frozen GEMM output; what a kept
+    layer holds is measured on the first one kept, alone, and charged per token. The first plans spend half the
+    budget, and a step whose peak shows more spent than charged rescales every later charge by the ratio.
+    Rank-local, so only a single-process run may drive it: FSDP2 needs every rank to run a layer equally often."""
+
+    def __init__(self, read_memory: Callable[[torch.device, bool], DeviceMemory | None] = read_device_memory):
+        self._read_memory = read_memory
+        self._device: torch.device | None = None
+        self._tokens = 0
+        self._start = 0
+        self._calibrating = False
+        self._calibrated_tokens = 0
+        self._transient = 0
+        self._layers: list[tuple[int, type]] = []
+        self._layer_bytes_per_token: dict[type, float] = {}
+        self._replay_bytes: dict[int, int] = {}
+        self._replay_allowance: dict[int, int] = {}
+        self._kept: frozenset[int] = frozenset()
+        self._logged = (0, 0)
+        self._spent = 0
+        self._cost_scale = 1.0
+        self._measured = True
+        self._verified = False
+
+    @property
+    def is_active(self) -> bool:
+        return self._device is not None
+
+    @property
+    def kept_layers(self) -> int:
+        return len(self._kept)
+
+    def begin_step(self, tokens: int, device: torch.device) -> None:
+        """Plan the step of ``tokens`` row positions about to run, and restart the device's peak statistics so
+        ``end_step`` reads this step's own peak. A step without tokens, or off CUDA, plans nothing."""
+        memory = self._read_memory(device, True) if tokens else None
+        if memory is None:
+            self._device = None
+            return
+        self._device, self._tokens, self._start = device, tokens, memory.allocated
+        self._spent = 0
+        self._calibrating = tokens > self._calibrated_tokens
+        if self._calibrating:
+            self._layers, self._replay_bytes, self._replay_allowance, self._kept = [], {}, {}, frozenset()
+            return
+        budget = memory.reachable - int(DEVICE_MARGIN * memory.total) - memory.allocated - self._transient
+        if not self._verified:
+            budget //= 2
+        budget = int(budget / (self._cost_scale * PLAN_SLACK))
+        scale = tokens / self._calibrated_tokens
+        replay_bytes = {width: int(nbytes * scale) for width, nbytes in self._replay_bytes.items()}
+        # A kept layer opens no checkpoint, so its GEMMs replay nothing: what they would have cached keeps more layers.
+        kept: frozenset[int] = frozenset()
+        while True:
+            left, allowance = budget, {}
+            for width in sorted(replay_bytes, reverse=True):
+                needed = replay_bytes[width] * (len(self._layers) - len(kept)) // max(len(self._layers), 1)
+                allowance[width] = max(0, min(needed, left))
+                left -= needed
+            more, cost = self._kept_within(left, tokens)
+            if len(more) <= len(kept):
+                break
+            kept = more
+        self._replay_allowance, self._spent = allowance, cost
+        replayed = sum(self._replay_allowance.values()) >> 20
+        if (len(kept), replayed) != self._logged:
+            self._logged = (len(kept), replayed)
+            logger.info(
+                f"Selective recompute at {tokens} tokens: {len(kept)} of {len(self._layers)} checkpointed layers keep "
+                f"their activations and up to {replayed} MiB of frozen GEMM outputs are replayed, beside "
+                f"{memory.allocated >> 20} MiB held at the step's start and {self._transient >> 20} MiB reserved for "
+                f"a checkpointed step, of {memory.reachable >> 20} MiB in reach (costs scaled {self._cost_scale:.2f})."
+            )
+        self._kept = kept
+
+    def end_step(self) -> None:
+        """Read the peak of the step ``begin_step`` planned, after its backward. A fully checkpointed step gives the
+        transient to reserve; a planned one gives what it spent as the device saw it, against what the plan charged.
+        The plan then rests until the next ``begin_step``, so a forward outside a training step spends nothing."""
+        if self._device is None:
+            return
+        peak = self._read_memory(self._device, False).peak
+        self._device = None
+        if self._calibrating:
+            self._transient = max(self._transient, peak - self._start)
+            self._calibrated_tokens = self._tokens
+        elif self._spent:
+            self._cost_scale = max(self._cost_scale, (peak - self._start - self._transient) / self._spent)
+            self._verified = self._measured
+
+    def replays(self, in_features: int, nbytes: int) -> bool:
+        """Whether a frozen GEMM over ``in_features`` caches its ``nbytes`` output for this step's recompute, charged
+        to the step's allowance. Asked by the first pass only."""
+        if self._calibrating:
+            self._replay_bytes[in_features] = self._replay_bytes.get(in_features, 0) + nbytes
+            return False
+        left = self._replay_allowance.get(in_features, 0)
+        if nbytes > left:
+            return False
+        self._replay_allowance[in_features] = left - nbytes
+        self._spent += nbytes
+        return True
+
+    def run_kept(self, layer: GradientCheckpointingLayer, call: Callable, args: tuple, kwargs: dict):
+        """``(True, output)`` of ``layer`` run unchecked where this step keeps it, else ``(False, None)``. A
+        calibrating step records the layers that take the step's tokens."""
+        if self._device is None or in_backward_pass():
+            return False, None
+        if self._calibrating:
+            if _row_tokens(args, kwargs) == self._tokens:
+                self._layers.append((id(layer), type(layer)))
+            return False, None
+        if id(layer) not in self._kept or _row_tokens(args, kwargs) != self._tokens:
+            return False, None
+        before = self._read_memory(self._device, False).allocated
+        layer.gradient_checkpointing = False
+        try:
+            output = call(layer, *args, **kwargs)
+        finally:
+            layer.gradient_checkpointing = True
+        held = (self._read_memory(self._device, False).allocated - before) / self._tokens
+        self._layer_bytes_per_token[type(layer)] = max(held, self._layer_bytes_per_token.get(type(layer), 0.0))
+        return True, output
+
+    def _kept_within(self, budget: int, tokens: int) -> tuple[frozenset[int], int]:
+        """The last layers of the forward ``budget`` keeps, and what they are charged."""
+        kept, spent = set(), 0
+        self._measured = True
+        for layer_id, layer_type in reversed(self._layers):
+            per_token = self._layer_bytes_per_token.get(layer_type)
+            if per_token is not None:
+                cost = int(per_token * tokens)
+            elif self._measured:
+                # Its recompute fits the reserved transient, so its activations do: one such layer a step.
+                cost = self._transient
+            else:
+                break
+            if cost > budget - spent:
+                break
+            spent += cost
+            self._measured = per_token is not None
+            kept.add(layer_id)
+        return frozenset(kept), spent
+
+
+recompute_plan = RecomputePlan()
+
+
+def frozen_gemm_replay_slot(owner: nn.Module, rows: torch.Tensor, weight: torch.Tensor) -> dict | None:
+    """The cache the two passes of the open checkpoint share for ``owner``'s product of ``rows`` with a frozen
+    ``weight``, where this step's plan replays it: empty in the first pass, which stores what the recompute reads.
+    None where the plan spends nothing on it or no checkpoint is open; both passes get the first pass's answer."""
+    scope = active_recompute_scope()
+    if scope is None or not scope.grad_enabled or not recompute_plan.is_active or weight.requires_grad:
+        return None
+    slot = scope.slot(owner, "frozen_gemm")
+    if not scope.is_recompute:
+        slot["replays"] = recompute_plan.replays(
+            weight.shape[1], rows.shape[0] * weight.shape[0] * rows.element_size()
+        )
+    return slot if slot["replays"] else None
+
+
 _stock_layer_call = GradientCheckpointingLayer.__call__
 
 
 @functools.wraps(_stock_layer_call)
 def _call_with_gradient_carrying_input(self, *args, **kwargs):
     if self.gradient_checkpointing and self.training and torch.is_grad_enabled():
+        kept, output = recompute_plan.run_kept(self, _stock_layer_call, args, kwargs)
+        if kept:
+            return output
         args, kwargs = _with_gradient_carrying_input(self, args, kwargs)
     return _stock_layer_call(self, *args, **kwargs)
 

@@ -322,6 +322,7 @@ class RecomputePlan:
         self._layers: list[tuple[int, type]] = []
         # By layer, and by layer type for a layer not yet kept: the widest of its type seen so far.
         self._layer_bytes_per_token: dict[int | type, float] = {}
+        self._layer_measured_tokens: dict[int, int] = {}
         self._replay_bytes: dict[int, int] = {}
         self._replay_allowance: dict[int, int] = {}
         self._kept: frozenset[int] = frozenset()
@@ -421,15 +422,20 @@ class RecomputePlan:
             return False, None
         if id(layer) not in self._kept or _row_tokens(args, kwargs) != self._tokens:
             return False, None
-        before = self._read_memory(self._device, False).allocated
+        # Each read of the device's counters costs a short row's layer a tenth of its time, so a layer is measured again
+        # only on a step of more tokens than it has been measured at.
+        measures = self._tokens > self._layer_measured_tokens.get(id(layer), 0)
+        before = self._read_memory(self._device, False).allocated if measures else 0
         layer.gradient_checkpointing = False
         try:
             output = call(layer, *args, **kwargs)
         finally:
             layer.gradient_checkpointing = True
-        held = (self._read_memory(self._device, False).allocated - before) / self._tokens
-        for key in (id(layer), type(layer)):
-            self._layer_bytes_per_token[key] = max(held, self._layer_bytes_per_token.get(key, 0.0))
+        if measures:
+            held = (self._read_memory(self._device, False).allocated - before) / self._tokens
+            self._layer_measured_tokens[id(layer)] = self._tokens
+            for key in (id(layer), type(layer)):
+                self._layer_bytes_per_token[key] = max(held, self._layer_bytes_per_token.get(key, 0.0))
         return True, output
 
     def _kept_within(self, budget: int, tokens: int) -> tuple[frozenset[int], int]:

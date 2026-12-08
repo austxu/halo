@@ -191,6 +191,7 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
     RECORDS_LOSS_METRICS: ClassVar[bool] = True
     # All resolved when training starts, on the model, arguments and callbacks the run then holds.
     _fused_head: ProjectedModel | None = None
+    _unwrapped: tuple | None = None
     _selective_recompute: bool = False
     _trainable_parameters: list[torch.nn.Parameter] | None = None
 
@@ -215,6 +216,7 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
 
     def train(self, *args, **kwargs):
         self._fused_head = self._resolve_fused_head()
+        self._unwrapped = None
         self._selective_recompute = self._uses_selective_recompute()
         with ExitStack() as held:
             if self._selective_recompute:
@@ -348,8 +350,11 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
         hidden state (``head_cross_entropy``), normalized as that method normalizes the forward's."""
         labels = inputs["labels"]
         forward_inputs = {name: value for name, value in inputs.items() if name != "labels"}
+        if self._unwrapped is None or self._unwrapped[0] is not model:
+            # Unwrapping walks every module looking for compiled regions.
+            self._unwrapped = (model, self.accelerator.unwrap_model(model))
         loss_sum, entropy_sum, correct = self._chunked_forward_redirection(
-            model, self.accelerator.unwrap_model(model), self._fused_head_terms, labels=labels, **forward_inputs
+            model, self._unwrapped[1], self._fused_head_terms, labels=labels, **forward_inputs
         )
         targets = (labels[:, 1:] != LABEL_IGNORE_INDEX).sum()
         counts_items = self.model_accepts_loss_kwargs and num_items_in_batch is not None

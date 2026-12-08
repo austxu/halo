@@ -454,15 +454,19 @@ def flex_sliding_attention(
         and (query.shape[-1] > FLASH_MAX_HEAD_DIM or not torch.backends.cuda.flash_sdp_enabled())
     )
     scale = query.shape[-1] ** -0.5 if scaling is None else scaling
+    # A training call it serves holds no score matrix for backward, which matmul attention does.
+    gemm_backward = (
+        mem_efficient_only and attention_mask is None and _gemm_backward_serves(module, query, key, value, is_causal)
+    )
     if (
         mem_efficient_only
         and query.shape[:-1].numel() * key.shape[-2] * _SAVED_BYTES_PER_SCORE <= MATMUL_GLOBAL_BUDGET_BYTES
+        and not gemm_backward
     ):
         causal = module.is_causal if is_causal is None else is_causal
         return _matmul_global_attention(query, key, value, attention_mask, scale, causal), None
-    if mem_efficient_only and attention_mask is None and _gemm_backward_serves(module, query, key, value, is_causal):
-        # Past the matmul budget SDPA's kernel keeps the forward, and its backward, several forwards long on these
-        # heads, is taken on GEMMs.
+    if gemm_backward:
+        # SDPA's kernel keeps the forward, and its backward, several forwards long on these heads, is taken on GEMMs.
         return causal_attention(*to_autocast_dtype(query, key, value), scale).transpose(1, 2).contiguous(), None
     if eligible and _flex_serves(module, query, key, value, attention_mask, sliding_window, scaling):
         block_masks = row_block_masks(attention_mask)

@@ -1,5 +1,6 @@
 """The ``sdpa_flex_sliding`` attention: masked causal layers on compiled FlexAttention, wide-head global layers on
-matmul attention or, on packed rows past its budget, mem-efficient attention per document; the rest on ``sdpa``."""
+matmul attention or, past its budget, on mem-efficient attention with a GEMM backward (one row) or per document
+(packed rows); the rest on ``sdpa``."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from halo.env import env_flag
 from halo.hardware import is_blackwell_gpu
+from halo.kernels.causal_attention_backward import causal_attention, runs_gemm_backward
 from halo.kernels.fp32_matmul import bmm_fp32, to_autocast_dtype
 from halo.log import warn_once
 from halo.models.attention.gpt_oss_sinks import uses_gpt_oss_sinks
@@ -407,6 +409,20 @@ def _varlen_serves(query: torch.Tensor, key: torch.Tensor, attention_mask: torch
     )
 
 
+def _gemm_backward_serves(
+    module: torch.nn.Module, query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, is_causal: bool | None
+) -> bool:
+    """An unmasked causal training call of a whole row, on 16-bit heads once autocast has cast them."""
+    return (
+        uses_gemm_attention_backward()
+        and (module.is_causal if is_causal is None else is_causal)
+        and query.shape[-2] > 1
+        and torch.is_grad_enabled()
+        and any(t.requires_grad for t in (query, key, value))
+        and runs_gemm_backward(*to_autocast_dtype(query, key, value))
+    )
+
+
 def flex_sliding_attention(
     module: torch.nn.Module,
     query: torch.Tensor,
@@ -444,6 +460,10 @@ def flex_sliding_attention(
     ):
         causal = module.is_causal if is_causal is None else is_causal
         return _matmul_global_attention(query, key, value, attention_mask, scale, causal), None
+    if mem_efficient_only and attention_mask is None and _gemm_backward_serves(module, query, key, value, is_causal):
+        # Past the matmul budget SDPA's kernel keeps the forward, and its backward, several forwards long on these
+        # heads, is taken on GEMMs.
+        return causal_attention(*to_autocast_dtype(query, key, value), scale).transpose(1, 2).contiguous(), None
     if eligible and _flex_serves(module, query, key, value, attention_mask, sliding_window, scaling):
         block_masks = row_block_masks(attention_mask)
         if block_masks is not None:
@@ -471,6 +491,10 @@ def register_flex_sliding_attention() -> str:
 
 def flex_sliding_enabled() -> bool:
     return env_flag("HALO_FLEX_SLIDING", True)
+
+
+def uses_gemm_attention_backward() -> bool:
+    return env_flag("HALO_GEMM_ATTENTION_BACKWARD", True)
 
 
 def resolve_flex_sliding_attn_implementation(model_config, attn_implementation: str) -> str:
@@ -509,11 +533,17 @@ def warm_flex_sliding_kernels(
     global _warmed_deterministic
     if effective_attn_implementation(model.config) != SDPA_FLEX_SLIDING:
         return
+    if device is None:
+        device = torch.device(f"cuda:{torch.cuda.current_device()}")
+    if uses_gemm_attention_backward() and dtype in (torch.bfloat16, torch.float16):
+        for call in sorted(attention_calls(model), key=str):
+            if call.window is None and call.head_dim > FLASH_MAX_HEAD_DIM and call.head_dim == call.v_head_dim:
+                q = torch.zeros(1, call.heads, 16, call.head_dim, device=device, dtype=dtype, requires_grad=True)
+                kv = torch.zeros(1, call.kv_heads, 16, call.head_dim, device=device, dtype=dtype, requires_grad=True)
+                causal_attention(q, kv, kv, call.scaling or call.head_dim**-0.5).sum().backward()
     calls = flex_attention_calls(model)
     if not calls:  # no graph for a later mode to miss
         return
-    if device is None:
-        device = torch.device(f"cuda:{torch.cuda.current_device()}")
     for call in sorted(calls, key=str):
         span = max(call.window or 0, _TILE)
         seq = 2 * span + 3  # past the window and a tile, off the tile edge (the padded path)

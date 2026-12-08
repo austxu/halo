@@ -306,7 +306,8 @@ class RecomputePlan:
     The budget is measured, never what happens to be free: a step with more tokens than any before runs fully
     checkpointed, and its transient (peak minus the step's start) is reserved from then on next to
     :data:`DEVICE_MARGIN` of the device; that step also counts the bytes of each frozen GEMM output; what a kept
-    layer holds is measured on the first one kept, alone, and charged per token. The first plans spend half the
+    layer holds is measured whenever it is kept and charged per token, a layer not kept yet at the most its type has
+    held (the first one runs alone), as one type's layers differ: Gemma 4's global layers save a score matrix. The first plans spend half the
     budget, and a step whose peak shows more spent than charged rescales every later charge by the ratio.
     Rank-local, so only a single-process run may drive it: FSDP2 needs every rank to run a layer equally often."""
 
@@ -319,7 +320,8 @@ class RecomputePlan:
         self._calibrated_tokens = 0
         self._transient = 0
         self._layers: list[tuple[int, type]] = []
-        self._layer_bytes_per_token: dict[type, float] = {}
+        # By layer, and by layer type for a layer not yet kept: the widest of its type seen so far.
+        self._layer_bytes_per_token: dict[int | type, float] = {}
         self._replay_bytes: dict[int, int] = {}
         self._replay_allowance: dict[int, int] = {}
         self._kept: frozenset[int] = frozenset()
@@ -426,7 +428,8 @@ class RecomputePlan:
         finally:
             layer.gradient_checkpointing = True
         held = (self._read_memory(self._device, False).allocated - before) / self._tokens
-        self._layer_bytes_per_token[type(layer)] = max(held, self._layer_bytes_per_token.get(type(layer), 0.0))
+        for key in (id(layer), type(layer)):
+            self._layer_bytes_per_token[key] = max(held, self._layer_bytes_per_token.get(key, 0.0))
         return True, output
 
     def _kept_within(self, budget: int, tokens: int) -> tuple[frozenset[int], int]:
@@ -434,7 +437,7 @@ class RecomputePlan:
         kept, spent = set(), 0
         self._measured = True
         for layer_id, layer_type in reversed(self._layers):
-            per_token = self._layer_bytes_per_token.get(layer_type)
+            per_token = self._layer_bytes_per_token.get(layer_id, self._layer_bytes_per_token.get(layer_type))
             if per_token is not None:
                 cost = int(per_token * tokens)
             elif self._measured:

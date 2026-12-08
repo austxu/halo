@@ -4,6 +4,8 @@ transient and margin, replay by input width, kept layers that free their replays
 both checkpoint modes, where a planned step must give the plain step's loss and gradients while its kept layer runs
 once and its frozen GEMMs multiply once."""
 
+from collections import UserDict
+
 import pytest
 import torch
 from peft import LoraConfig, get_peft_model
@@ -69,8 +71,8 @@ class _Device:
         return kept, *replays
 
 
-class _SharedStates(dict):
-    """As transformers hands Gemma 4's layers their shared key/value states: a ``dict`` subclass."""
+class _SharedStates(UserDict):
+    """As transformers hands Gemma 4's layers their shared key/value states: a mapping that is no ``dict``."""
 
 
 class _Layer(GradientCheckpointingLayer):
@@ -150,7 +152,7 @@ def test_a_smaller_step_after_a_full_one_is_charged_its_own_peak():
     assert device.step() == full, "a peak left over from the crowded step would have rescaled every charge"
 
 
-def test_a_kept_layer_leaves_no_graph_in_a_dict_every_layer_is_handed():
+def test_a_kept_layer_leaves_no_graph_in_a_mapping_every_layer_is_handed():
     """What ties the step's graph to the checkpointed layers' closures, which hold the dict too."""
     device = _steady()
     shared = _SharedStates(mask=torch.zeros(1))
@@ -163,7 +165,7 @@ def test_a_kept_layer_leaves_no_graph_in_a_dict_every_layer_is_handed():
     assert device.plan.run_kept(device.layers[-1], writing, (hidden,), {"shared": shared})[0]
     assert "keys" in shared, "the step's backward still reads it"
     device.plan.end_step()
-    assert list(shared) == ["mask"]
+    assert list(shared) == ["mask", "keys"] and all(value.grad_fn is None for value in shared["keys"])
 
 
 def test_the_plan_rests_between_steps_and_on_a_step_without_tokens():

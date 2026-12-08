@@ -18,8 +18,8 @@ _KERNEL_DTYPES = (torch.bfloat16, torch.float16)
 # Per score of a chunk: the fp32 scores and upstream gradient, the 16-bit weights and score gradient.
 _BYTES_PER_SCORE = 12
 CHUNK_BUDGET_BYTES = 3 * 2**29
-# From this many positions on the forward runs on GEMMs too; below it SDPA's kernel is as fast and is the stock output.
-GEMM_FORWARD_MIN_SEQ = 16384
+# From this many positions on the forward runs on GEMMs too, at half the kernel's time; below it the output is SDPA's.
+GEMM_FORWARD_MIN_SEQ = 4096
 
 
 @triton.jit

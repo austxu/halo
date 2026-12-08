@@ -13,12 +13,7 @@
     env: {PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"}
     model: {id: google/gemma-4-26B-A4B-it, revision: 4d7ae4984b7db7de8f8457170b3f1a419ee76d52}
     dataset: *ultrachat
-    points:
-      - {seq: 1024, batch: 1}
-      - {seq: 1024, batch: 4}
-      - {seq: 2048, batch: 1}
-      - {seq: 2048, batch: 2}
-      - {seq: 4096, batch: 1}
+    points: *sweep
     status: ready
     fits: Not measured.
     notes: >-

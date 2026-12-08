@@ -288,11 +288,12 @@ class DistributedSFTTrainer(HiddenStateForwardMixin, DistributedTrainerMixin, SF
 
     def _uses_selective_recompute(self) -> bool:
         """Single-process only, as the plan's layer choices are rank-local and FSDP2 needs every rank to run a layer
-        equally often; and never beside ``gradient_checkpointing_plan: auto``, which spends the same free memory."""
+        equally often; and never beside ``gradient_checkpointing_plan: auto``, which spends the same free memory. The
+        expert layers' setup enables checkpointing itself and clears the argument, so the model is asked too."""
         return (
             uses_selective_recompute()
             and get_global_world_size() == 1
-            and bool(self.args.gradient_checkpointing)
+            and bool(self.args.gradient_checkpointing or getattr(self.model, "is_gradient_checkpointing", False))
             and not any(
                 isinstance(callback, GradientCheckpointingPlanCallback) for callback in self.callback_handler.callbacks
             )

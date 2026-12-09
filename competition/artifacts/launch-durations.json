@@ -1,0 +1,159 @@
+{
+  "source": "u4 official reference run, per-launch records",
+  "base_commit": "f954f04cc568610049f7ce008da531ad5d620661",
+  "head_commit": "de300d4c4d6df206b8fba8fbea645ec37d506cfd",
+  "row": "muse-glimmer-30b-sft-lora-1gpu",
+  "duration": "seconds from trainer launch to process exit, including initialization and 25 training steps; excludes model download and data preparation",
+  "records": {
+    "1024x1/base-1/launch.json": {
+      "identity": "b446e39a7eff28e9257443965074c47442cb35bc9ba4d979aac08705e39de47a",
+      "outcome": "fits",
+      "seconds": 86.7
+    },
+    "1024x1/base-2/launch.json": {
+      "identity": "282d80f14104980d48f12c1a4e9555da9570b97082e72c44fa7aaae7c7451a6c",
+      "outcome": "fits",
+      "seconds": 85.3
+    },
+    "1024x1/base-3/launch.json": {
+      "identity": "3a5840561280b30eecc14256f224b28f11bc20434ae2505f31176f8a4bda5f7c",
+      "outcome": "fits",
+      "seconds": 88.5
+    },
+    "1024x1/head-1/launch.json": {
+      "identity": "2c0487d8942f120936c376d97e01361adf35a48913e1bb299692b27854ea7986",
+      "outcome": "fits",
+      "seconds": 77.8
+    },
+    "1024x1/head-2/launch.json": {
+      "identity": "ab69394945201624efb12d45314f9966f9daf73881b969a09b4c233bf98e4889",
+      "outcome": "fits",
+      "seconds": 76.1
+    },
+    "1024x1/head-3/launch.json": {
+      "identity": "c3961e58a8fb0eb60d8c25b66c2d96baa177347a171ca95a416673873e243392",
+      "outcome": "fits",
+      "seconds": 76.8
+    },
+    "1024x6/base-1/launch.json": {
+      "identity": "67656bf3ea89e355800c4af0c49b303d6ec9f26def60e9ec7875ab566daf1957",
+      "outcome": "fits",
+      "seconds": 144.3
+    },
+    "1024x6/base-2/launch.json": {
+      "identity": "bbbb1703e9b55b03f9727eabddc862144444be1c0111c066184df5e63eca2c58",
+      "outcome": "fits",
+      "seconds": 142.7
+    },
+    "1024x6/base-3/launch.json": {
+      "identity": "d129a88eac09ef478e7da705ca77ed36d84d069ba14d39a02d94f55dfeeedff7",
+      "outcome": "fits",
+      "seconds": 146.0
+    },
+    "1024x6/head-1/launch.json": {
+      "identity": "37feac47ef386e8860747ae087b54f652440ebcbb27350d7558d911cedbc034c",
+      "outcome": "fits",
+      "seconds": 108.7
+    },
+    "1024x6/head-2/launch.json": {
+      "identity": "232bf6ccd904d0636ad22d1a4454fd85aad69440a6c0c0d0afbd9e5269a223a2",
+      "outcome": "fits",
+      "seconds": 106.8
+    },
+    "1024x6/head-3/launch.json": {
+      "identity": "e3effaf5289bf5611fa98dcc84041a4df6671e41dbcad220b93f124007ebbf09",
+      "outcome": "fits",
+      "seconds": 108.3
+    },
+    "2048x1/base-1/launch.json": {
+      "identity": "f09325980945a80fb1165134a80e66b0b1cc45bd02dc1c14b760bbebe7c3dd4f",
+      "outcome": "fits",
+      "seconds": 96.2
+    },
+    "2048x1/base-2/launch.json": {
+      "identity": "0911cd7b0a029fb800fcef6a0c7b38f42dc36b38c931029c8e4331410c59e219",
+      "outcome": "fits",
+      "seconds": 100.6
+    },
+    "2048x1/base-3/launch.json": {
+      "identity": "001a5c780e483c7df561feb9a8368cb5446cb45ab7272607ff6133acc8e4942f",
+      "outcome": "fits",
+      "seconds": 95.5
+    },
+    "2048x1/head-1/launch.json": {
+      "identity": "85754ac30657ee8cf0773ed18e7f5d3e7bca7ddf15806d2a93751d4e032fa744",
+      "outcome": "fits",
+      "seconds": 91.1
+    },
+    "2048x1/head-2/launch.json": {
+      "identity": "6439f1b535b42fc66f4f365a1d9aaf0f83bdeab176e2e4aed0d18047abd415e3",
+      "outcome": "fits",
+      "seconds": 90.0
+    },
+    "2048x1/head-3/launch.json": {
+      "identity": "392a9940cd9d60f7885321f89ec2f1ffe59dc0e29d38a8d87b32d90c36033e0e",
+      "outcome": "fits",
+      "seconds": 88.3
+    },
+    "2048x3/base-1/launch.json": {
+      "identity": "c418e828b3acaf004b84ec965450d90967784e2d5806ac59ce5d3c09b45800c0",
+      "outcome": "fits",
+      "seconds": 155.1
+    },
+    "2048x3/base-2/launch.json": {
+      "identity": "42faeda6ca368d2aeba35d95ebfefb3c3e4eda3ccc039a65231f347d1ab520d6",
+      "outcome": "fits",
+      "seconds": 155.9
+    },
+    "2048x3/base-3/launch.json": {
+      "identity": "d36976869fd489f533ce520c4d42b5e6b4c2a1d1a3e407dd98e6c56f66db017a",
+      "outcome": "fits",
+      "seconds": 152.5
+    },
+    "2048x3/head-1/launch.json": {
+      "identity": "34cea2bee8fa36c0d4a0734cca73ab5d695315195b90e6c869886b7e2ce8a30c",
+      "outcome": "fits",
+      "seconds": 116.0
+    },
+    "2048x3/head-2/launch.json": {
+      "identity": "a6ef55ca68ebeda15be9c362df6eeacf29f982425cddb381fdc8a5113ed9abd0",
+      "outcome": "fits",
+      "seconds": 113.1
+    },
+    "2048x3/head-3/launch.json": {
+      "identity": "40c03c065ad806985be50da86f57b125748e95b766e9cea5e938eb10fd668421",
+      "outcome": "fits",
+      "seconds": 113.6
+    },
+    "4096x1/base-1/launch.json": {
+      "identity": "e3a6c47c169ce23b82cf75e9143fcfa5264d377bf9639d4786d1f9e08cf6c942",
+      "outcome": "fits",
+      "seconds": 119.0
+    },
+    "4096x1/base-2/launch.json": {
+      "identity": "41a9f3b598b8d53679e6c408243f5e97aea3445f79571d0b80affca5f2d7c496",
+      "outcome": "fits",
+      "seconds": 123.1
+    },
+    "4096x1/base-3/launch.json": {
+      "identity": "d57b6547073a312e33efb2f78c688bb3588312ff1b7a8ba6f9f6750aa38d95b2",
+      "outcome": "fits",
+      "seconds": 114.5
+    },
+    "4096x1/head-1/launch.json": {
+      "identity": "4443f46c12b57428775120161781035788de797e5d6a204018e8a711b3eebca9",
+      "outcome": "fits",
+      "seconds": 103.8
+    },
+    "4096x1/head-2/launch.json": {
+      "identity": "2cc369c2e4c6e78f91d02be3e0742f66961e0f44544a3947d673e06e6bee3281",
+      "outcome": "fits",
+      "seconds": 117.2
+    },
+    "4096x1/head-3/launch.json": {
+      "identity": "896803f84c9421d6154b06e6aed95b527ff18f11e0f3d21601eb09ac4bdc6c94",
+      "outcome": "fits",
+      "seconds": 102.1
+    }
+  }
+}

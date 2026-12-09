@@ -15,65 +15,49 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-The packed raw-text bake of `scripts/before_training/prepare_dataset.py` mapped and filtered row by row. Gemma 4's
-tokenizer has no pre-tokenizer, so that path merged every document as one BPE word. Forked workers now encode runs of
-rows, through the tokenizer's Rust batch encoder or piecewise through its BPE model where no vocabulary token spans a
-cut, close and pack the rows as arrays and write Arrow that the parent streams into the saved file
-(`halo/data/pipeline/text_encoding.py`, `bpe_pieces.py`, `forked_tables.py`, `halo/data/preprocessed/tokenization.py`).
-The tool also parses `tokenizer.json` once per load. The rows, their ids and the saved data file are the base's, and the
-path is chosen by tokenizer type, so other models' tokenizers take it too. The branch also shortens a launch that
-prepares raw conversations; no reference row measures that part.
-
-A second part is step time for a single-GPU attention LoRA of the same model. Selective recompute now starts on a model
-whose expert layers enable gradient checkpointing themselves (`halo/trainers/sft.py`) and charges each kept layer what
-it held itself, measured once per token count, and detaches what a kept layer leaves in Gemma 4's shared key/value
-states, which leaked a layer's keys and the masks each step (`halo/models/gradient_checkpointing.py`). A training step's
-causal global attention, at a head width no flash kernel takes, and its sliding layers within their window run a new
-kernel: the backward rebuilds each chunk of scores with a
-tensor-core GEMM and folds the softmax and its gradient in one Triton pass, and from 4,096 positions the forward runs
-on GEMMs too (`halo/kernels/causal_attention_backward.py`). The text attention's rotary embedding runs one kernel launch
-where the stock ops run eight (`halo/models/families/gemma4.py`). The other single-process LoRA step levers are shared with
-this team's opt-meta entry and claimed there.
+Gemma 4’s tokenizer treats a whole document as one BPE word. Forked workers now encode batches, split
+words only where no vocabulary token can span the cut, and stream packed Arrow tables into the output.
+The reference kit checks that the resulting rows and batch digests match. The GPU work adds selective
+recomputation for Gemma’s expert layers, releases shared key/value states after each step, and speeds up
+sliding and global attention. Shared LoRA and rotary-kernel work is credited to this team’s opt-meta entry.
 
 ## Result
 
-2454.3 rows/s without the change and 17340.0 rows/s with it, on the reference row
-`gemma4-26b-a4b-data-processing-cpu16`: CPU only, 16 map workers on 16 pinned CPUs, the whole pinned FineWeb-Edu
-sample cold per launch, 3 interleaved repeats per side after one warm-up launch each, base
-`f954f04cc568610049f7ce008da531ad5d620661`. The kit's four checks passed on every repeat.
+**CPU data processing** improved from **2,454.3 to 17,340.0 rows/s** on 16 pinned CPUs. The official
+FineWeb-Edu row used three interleaved repeats per side after warm-up. All four checks passed.
+Median launch-to-exit time fell from 69.2 to 32.4 seconds. The CPU code was measured at `ba37890d`
+against `f954f04c`.
 
-- whole sample: 2454.3 rows/s to 17340.0 rows/s
-
-Step time, on this entry's own row `gemma4-26b-a4b-sft-lora-1gpu` (no reference row trains Gemma 4 on one GPU), one
-H100, one launch per side and point, each length at batch 1 and at the largest batch measured on both sides, tokens/s/GPU:
-1024x1 2509.3 to 4807.2, 1024x13 9436.9 to 14616.9, 2048x1 4584.4 to 9140.9, 2048x6 9547.5 to 13104.5, 4096x1 7759.3
-to 13090.7, 4096x3 8463.7 to 12776.2, 8192x1 6507.5 to 12063.3; geometric mean 1.6836. At 16384x1 and 32768x1 the base
-runs out of memory and this branch trains at 9996.6 and 7003.5 tokens/s/GPU.
+**Supplementary H100 training measurement.** One launch per side at each of seven configurations
+gave a geometric mean of 1.6836× token throughput and 1.4410× faster full 25-step trainer launches.
+Data and ordered batch digests matched at all seven points. The candidate also trained at 16,384
+and 32,768 tokens, where the base ran out of memory. The artifact reports each point, including
+memory use, against the same base at code revision `e33dfe4f`.
 
 ## How to reproduce
+
+Run the CPU command from each checkout in the Halo 1.3.0 image:
 
 ```bash
 python scripts/benchmarks/reference/compare.py measure gemma4-26b-a4b-data-processing-cpu16
 ```
 
-No GPU. Measured on a Modal CPU container with 16 pinned CPUs; one call takes 3 minutes with a fresh data root.
-The supplementary step-time row, on one H100: `python competition/gemma_lora_bench.py compare.py measure gemma4-26b-a4b-sft-lora-1gpu --point 2048x1`.
+For the supplementary comparison, copy `competition/gemma_lora_bench.py`, `competition/gemma_lora_row.yaml`
+and `competition/gemma4-26b-a4b-sft-lora-1gpu.yaml` from this branch into the base checkout too. On one H100:
 
-For the step-time comparison on the base checkout, copy `competition/gemma_lora_bench.py`,
-`competition/gemma_lora_row.yaml` and `competition/gemma4-26b-a4b-sft-lora-1gpu.yaml` from this branch.
+```bash
+python competition/gemma_lora_bench.py compare.py measure gemma4-26b-a4b-sft-lora-1gpu --point 2048x1
+```
 
 ## What it builds on
 
-The CPU result uses Halo and its pinned tokenizer and dataset libraries. The shared LoRA optimizations are credited to this team’s opt-meta entry.
+The CPU path uses Halo and its pinned tokenizer and dataset libraries.
 
 ## Limits
 
-The preparation change shows on the CPU preparation rows only. The step-time part is one launch per side on an own row,
-raises batch-1 peak memory from 50.6-65.9 GiB to 53.8-71.8 GiB on the 80 GB card, its 1,024- and 2,048-token batch-1
-points are host-bound (an earlier head on a faster host read 1.42 overall), and from 4,096 tokens its global attention output is not SDPA's bit for bit. Unigram models, slow tokenizers and a tokenizer class that overrides the call path keep the row map. The
-launch-side changes were timed only with a CPU harness that stops before the trainer is built; no train step was run
-for that part. A forked worker's failure raises `RuntimeError` with the traceback where the row map raised the
-original exception, and the tokenizer's over-length warning is no longer logged for rows over `max_length`.
+The H100 measurements used this entry’s custom row and have one observation per side. Some short runs
+are host-bound. At batch size one the candidate used more GPU memory. The largest absolute difference
+in final loss was 0.0155 at `4096x1`. Full-weight EP2 and EP8 training remain unmeasured.
 
 ## Acknowledgment
 

@@ -31,7 +31,8 @@ states, which leaked a layer's keys and the masks each step (`halo/models/gradie
 causal global attention, at a head width no flash kernel takes, and its sliding layers within their window run a new
 kernel: the backward rebuilds each chunk of scores with a
 tensor-core GEMM and folds the softmax and its gradient in one Triton pass, and from 4,096 positions the forward runs
-on GEMMs too (`halo/kernels/causal_attention_backward.py`). The other single-process LoRA step levers are shared with
+on GEMMs too (`halo/kernels/causal_attention_backward.py`). The text attention's rotary embedding runs one kernel launch
+where the stock ops run eight (`halo/models/families/gemma4.py`). The other single-process LoRA step levers are shared with
 this team's opt-meta entry and claimed there.
 
 ## Result
@@ -44,10 +45,10 @@ sample cold per launch, 3 interleaved repeats per side after one warm-up launch 
 - whole sample: 2454.3 rows/s to 17340.0 rows/s
 
 Step time, on this entry's own row `gemma4-26b-a4b-sft-lora-1gpu` (no reference row trains Gemma 4 on one GPU), one
-H100, two launches per side and point, each length at batch 1 and at the base's largest batch that fits, mean
-tokens/s/GPU: 1024x1 2694.6 to 4838.7, 1024x13 9423.2 to 13231.0, 2048x1 4628.9 to 8966.2, 2048x6 9476.0 to 11982.1,
-4096x1 7737.0 to 12480.3, 4096x3 8398.6 to 11674.8, 8192x1 6482.8 to 11120.9; geometric mean 1.5723. At 16384x1 and
-32768x1 the base runs out of memory and this branch trains at 9283.9 and 6625.1 tokens/s/GPU.
+H100, one launch per side and point, each length at batch 1 and at the base's largest batch that fits, tokens/s/GPU:
+1024x1 2509.3 to 4807.2, 1024x13 9436.9 to 14616.9, 2048x1 4584.4 to 9140.9, 2048x6 9547.5 to 13104.5, 4096x1 7759.3
+to 13090.7, 4096x3 8463.7 to 12776.2, 8192x1 6507.5 to 12063.3; geometric mean 1.6836. At 16384x1 and 32768x1 the base
+runs out of memory and this branch trains at 9996.6 and 7003.5 tokens/s/GPU.
 
 ## How to reproduce
 
@@ -64,9 +65,9 @@ The step-time row, on one H100: `python competition/gemma_lora_bench.py compare.
 
 ## Limits
 
-The preparation change shows on the CPU preparation rows only. The step-time part is two launches per side on an own row,
+The preparation change shows on the CPU preparation rows only. The step-time part is one launch per side on an own row,
 raises batch-1 peak memory from 50.6-65.9 GiB to 53.8-71.8 GiB on the 80 GB card, its 1,024- and 2,048-token batch-1
-points are host-bound (an earlier sweep on a faster host read 1.42 overall), and from 4,096 tokens its global attention output is not SDPA's bit for bit. Unigram models, slow tokenizers and a tokenizer class that overrides the call path keep the row map. The
+points are host-bound (an earlier head on a faster host read 1.42 overall), and from 4,096 tokens its global attention output is not SDPA's bit for bit. Unigram models, slow tokenizers and a tokenizer class that overrides the call path keep the row map. The
 launch-side changes were timed only with a CPU harness that stops before the trainer is built; no train step was run
 for that part. A forked worker's failure raises `RuntimeError` with the traceback where the row map raised the
 original exception, and the tokenizer's over-length warning is no longer logged for rows over `max_length`.

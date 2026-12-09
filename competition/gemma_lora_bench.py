@@ -6,7 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from scripts.benchmarks.reference import rows
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.benchmarks.reference import rows  # noqa: E402
 
 merged = Path(tempfile.mkdtemp()) / rows.ROWS_FILE.name
 merged.write_text(rows.ROWS_FILE.read_text().rstrip("\n") + "\n" + (Path(__file__).parent / "gemma_lora_row.yaml").read_text())

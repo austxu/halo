@@ -19,7 +19,8 @@ The frozen output head computes cross-entropy in row chunks. Its Triton kernel f
 and the logits gradient. Selective recompute replays cached LoRA outputs and keeps the last layers within a memory
 budget measured during training. Frozen media layers wait on the host until the first media row. Fused LoRA, MLP
 gate and rotary operations, Halo's grouped RMS-norm kernel, a shorter trainable-parameter loop and batched AdamWBF16
-updates reduce the work per step.
+updates reduce the work per step. The Gemma 4 LoRA entry also uses the same rotary kernel. After measurement,
+we added a fallback for cosine and sine tables with different batch shapes.
 
 ## Result
 

@@ -52,7 +52,7 @@ took 514.5 seconds in total, including the initial data build. All four runs pro
 
 ## What it builds on
 
-Nothing beyond Halo and its pinned dependencies.
+This entry builds on Halo and its pinned dependencies.
 
 ## Limits
 

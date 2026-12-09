@@ -51,7 +51,7 @@ python competition/gemma_lora_bench.py compare.py measure gemma4-26b-a4b-sft-lor
 
 ## What it builds on
 
-The CPU path uses Halo and its pinned tokenizer and dataset libraries.
+This entry builds on Halo and its pinned dependencies, including the tokenizer and dataset libraries.
 
 ## Limits
 

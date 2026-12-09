@@ -76,11 +76,13 @@ class _RotaryEmbedding(torch.autograd.Function):
 def runs_rotary_kernel(states: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> bool:
     """Whether ``rotary_embedding`` takes the call: CUDA ``[batch, heads, tokens, head_dim]`` states of a kernel
     dtype and an even ``head_dim`` whose token-major transpose is contiguous, and contiguous ``[batch or 1, tokens,
-    head_dim]`` tables of that dtype and device that carry no gradient."""
+    head_dim]`` tables of identical shape and that dtype and device that carry no gradient."""
     if states.dim() != 4 or not states.is_cuda or states.dtype not in KERNEL_DTYPES or states.numel() == 0:
         return False
     batch, _, tokens, head_dim = states.shape
     if head_dim % 2 or not states.transpose(1, 2).is_contiguous():
+        return False
+    if cos.shape != sin.shape:
         return False
     for table in (cos, sin):
         if table.dtype != states.dtype or table.device != states.device or table.requires_grad:

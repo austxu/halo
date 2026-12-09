@@ -40,6 +40,7 @@ from halo.models.attention.selection import (
     is_flash_attn_implementation,
     verify_live_sinks_carried,
 )
+from halo.models.families.gemma4 import apply_gemma4_patches
 from halo.models.families.inkling2 import apply_inkling2_patches
 from halo.models.families.muse_glimmer import apply_muse_glimmer_patches
 from halo.models.families.muse_spark import apply_muse_spark_patches
@@ -199,6 +200,9 @@ def apply_family_patches(model_config, attn_implementation: str | None) -> str |
     # Else its router matmuls fp32 hidden states against the weight the run dtype cast to bf16.
     if model_type_matches(model_config, "inkling2"):
         apply_inkling2_patches()
+    # Else each layer's rotary embedding runs eight elementwise kernels over its queries and its keys.
+    if model_type_matches(model_config, "gemma4"):
+        apply_gemma4_patches()
     # Else each sandwich norm and each query and key norm of a layer runs some eight kernels over fp32 copies of its
     # input, forward, in the checkpoint recompute and backward.
     if model_type_matches(model_config, "muse_glimmer"):

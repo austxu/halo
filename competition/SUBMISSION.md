@@ -34,6 +34,8 @@ Data and ordered batch digests matched at all seven points. The candidate also t
 and 32,768 tokens, where the base ran out of memory. The artifact reports each point, including
 memory use, against the same base at code revision `e33dfe4f`.
 
+**Joint raw-text workload.** We prepared 128 FineWeb-Edu documents and trained for 25 steps on each side's output. Three H100 pairs gave a geometric mean of 1.218× for preparation plus training. The packed data and all batch digests matched. The first pair exceeded the step-2 loss tolerance. With three baselines, the kit's stepwise and mean loss checks passed. The raw recordings are in `competition/artifacts/raw-text-lora-joint.json`.
+
 ## How to reproduce
 
 Run the CPU command from each checkout in the Halo 1.3.0 image:
@@ -49,14 +51,20 @@ and `competition/gemma4-26b-a4b-sft-lora-1gpu.yaml` from this branch into the ba
 python competition/gemma_lora_bench.py compare.py measure gemma4-26b-a4b-sft-lora-1gpu --point 2048x1
 ```
 
+For the joint workload, fetch the pinned 128-row sample and run the same helper on the base and head, each in a fresh output directory. Use a locally cached snapshot at the pinned Gemma revision. The measured parquet was written with PyArrow 26.0.1.
+
+```bash
+python -c "from pathlib import Path; from scripts.benchmarks.reference.preparation import fetch_sample; fetch_sample(Path('raw.parquet'), rows=128)"
+python competition/measure_raw_text_lora.py "$CHECKOUT" "$MODEL_SNAPSHOT" raw.parquet "$OUTPUT"
+```
+
 ## What it builds on
 
 This entry builds on Halo and its pinned dependencies, including the tokenizer and dataset libraries.
 
 ## Limits
 
-The timings predate the guards for transformed datasets and mixed rotary-table batch sizes.
-A joint end-to-end speedup remains unmeasured. The H100 measurements used this entry’s custom row and have one observation per side. Some short runs
+The original CPU and GPU sweeps predate the guards for transformed datasets and mixed rotary-table batch sizes. The joint workload includes both guards. Its preparation share applies to this short workload. The earlier seven-point H100 sweep used this entry’s custom row and has one observation per side at each point. Some short runs
 are host-bound. At batch size one the candidate used more GPU memory. The largest absolute difference
 in final loss was 0.0155 at `4096x1`. Full-weight EP2 and EP8 training remain unmeasured.
 

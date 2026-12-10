@@ -1,0 +1,92 @@
+{
+  "versions": {
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "datasets": "5.2.0",
+    "pyarrow": "26.0.1"
+  },
+  "tokenizers": [
+    {
+      "model": "Qwen/Qwen2.5-0.5B-Instruct",
+      "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+      "tokenizer_class": "Qwen2Tokenizer",
+      "encoder": "BatchEncoder",
+      "input_rows": 17,
+      "comparisons": [
+        {
+          "max_length": 17,
+          "truncate": false,
+          "append_eos": false,
+          "output_rows": 15,
+          "output_tokens": 584,
+          "row_sha256": "65d18fa2cd502394b41d3b1ade8f163d2ada9e45d74b5430fcf117fb6b54217d"
+        },
+        {
+          "max_length": 17,
+          "truncate": false,
+          "append_eos": true,
+          "output_rows": 15,
+          "output_tokens": 599,
+          "row_sha256": "a3b0aa562e7e586e02e2b23b08c7fd76604908f38ed4680f54adb33d5dcbc895"
+        },
+        {
+          "max_length": 17,
+          "truncate": true,
+          "append_eos": false,
+          "output_rows": 15,
+          "output_tokens": 87,
+          "row_sha256": "ff6dee04a303d3e550014a1cdc9648ef9deb78d65753c584e89fa084d63d2efc"
+        },
+        {
+          "max_length": 17,
+          "truncate": true,
+          "append_eos": true,
+          "output_rows": 15,
+          "output_tokens": 100,
+          "row_sha256": "5f8a4417fc9a19569a7e8cee9115a4c005d79a47da45fee999f609e416e85f5b"
+        }
+      ]
+    },
+    {
+      "model": "mistralai/Ministral-3-8B-Instruct-2512-BF16",
+      "revision": "fb3313d27dd71163eb24636a1845883489b542f2",
+      "tokenizer_class": "TokenizersBackend",
+      "encoder": "BatchEncoder",
+      "input_rows": 17,
+      "comparisons": [
+        {
+          "max_length": 17,
+          "truncate": false,
+          "append_eos": false,
+          "output_rows": 15,
+          "output_tokens": 1081,
+          "row_sha256": "74b3ee7e344473d79831e52595d9517076ea5bf962a11c5f4d009ef0997adf91"
+        },
+        {
+          "max_length": 17,
+          "truncate": false,
+          "append_eos": true,
+          "output_rows": 15,
+          "output_tokens": 1096,
+          "row_sha256": "7034ae8fdc101d6aee394d845d174b67c8e1ed3873af26db4d2b52d078342111"
+        },
+        {
+          "max_length": 17,
+          "truncate": true,
+          "append_eos": false,
+          "output_rows": 15,
+          "output_tokens": 104,
+          "row_sha256": "556e2657a4326df805125428ce25021312d3bdf190023d66423a04da0f2cf20e"
+        },
+        {
+          "max_length": 17,
+          "truncate": true,
+          "append_eos": true,
+          "output_rows": 15,
+          "output_tokens": 116,
+          "row_sha256": "89ea6d860d8109237999312871beedef8c88cc334443782ca11951444d38e846"
+        }
+      ]
+    }
+  ]
+}

@@ -91,6 +91,9 @@ def test_calls_the_kernel_cannot_read_run_upstreams(stand_in):
     assert not runs_rotary_kernel(q, cos[:, :-1], sin[:, :-1])
     assert not runs_rotary_kernel(q[..., :-1], cos[..., :-1], sin[..., :-1]), "an odd head_dim has no pairs"
     assert not runs_rotary_kernel(q, cos.clone().requires_grad_(), sin)
+    for c, s in ((cos[:1], sin), (cos, sin[:1])):
+        q_out, k_out = modeling_muse_glimmer.apply_rotary_pos_emb(q, k, c, s)
+        assert stand_in == [] and torch.equal(q_out, _upstream(q, c, s)) and torch.equal(k_out, _upstream(k, c, s))
     q_out, _ = modeling_muse_glimmer.apply_rotary_pos_emb(head_major, k, cos, sin)
     assert stand_in == [] and torch.equal(q_out, _upstream(head_major, cos, sin))
     # The other unsqueeze_dim reads token-major states, which upstream's broadcast handles.

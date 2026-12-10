@@ -26,7 +26,7 @@ sliding and global attention. Shared LoRA and rotary-kernel work is credited to 
 **CPU data processing** improved from **2,454.3 to 17,340.0 rows/s** on 16 pinned CPUs. The official
 FineWeb-Edu row used three interleaved repeats per side after warm-up. All four checks passed.
 Median launch-to-exit time fell from 69.2 to 32.4 seconds. The CPU code was measured at `ba37890d`
-against `f954f04c`.
+against `f954f04c`. Eight supplemental encoding checks matched the original row map.
 
 **Supplementary H100 training measurement.** One launch per side at each of seven configurations
 gave a geometric mean of 1.6836× token throughput and 1.4410× faster full 25-step trainer launches.
@@ -55,7 +55,8 @@ This entry builds on Halo and its pinned dependencies, including the tokenizer a
 
 ## Limits
 
-The H100 measurements used this entry’s custom row and have one observation per side. Some short runs
+The timings predate the guards for transformed datasets and mixed rotary-table batch sizes.
+A joint end-to-end speedup remains unmeasured. The H100 measurements used this entry’s custom row and have one observation per side. Some short runs
 are host-bound. At batch size one the candidate used more GPU memory. The largest absolute difference
 in final loss was 0.0155 at `4096x1`. Full-weight EP2 and EP8 training remain unmeasured.
 

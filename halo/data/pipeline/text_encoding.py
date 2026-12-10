@@ -17,7 +17,7 @@ from tokenizers.models import BPE, WordLevel, WordPiece
 from transformers import PreTrainedTokenizerBase, PreTrainedTokenizerFast
 
 from halo.data.pipeline.bpe_pieces import TOKEN_ID_DTYPE, PieceEncoder, find_piece_split
-from halo.data.pipeline.forked_tables import build_tables_in_forks, supports_forked_tables
+from halo.data.pipeline.forked_tables import build_tables_in_forks, has_plain_rows, supports_forked_tables
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,7 @@ def supports_bulk_encoding(tokenizer: PreTrainedTokenizerBase) -> bool:
 def supports_bulk_text_encoding(tokenizer: PreTrainedTokenizerBase, dataset: Dataset, text_field: str) -> bool:
     """Whether :func:`encode_text_rows` reproduces the per-row map: :func:`supports_bulk_encoding` and a string
     column."""
-    if not supports_bulk_encoding(tokenizer) or text_field not in dataset.column_names:
+    if not supports_bulk_encoding(tokenizer) or not has_plain_rows(dataset) or text_field not in dataset.column_names:
         return False
     column = dataset.features.arrow_schema.field(text_field).type
     return pa.types.is_string(column) or pa.types.is_large_string(column)

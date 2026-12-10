@@ -24,6 +24,12 @@ from datasets.utils.py_utils import convert_file_size_to_int
 _saved_rows: dict[str, int] = {}
 
 
+def has_plain_rows(dataset: Dataset) -> bool:
+    """Whether the underlying Arrow table exposes the same columns and values as a Python row lookup."""
+    fmt = dataset.format
+    return fmt["type"] is None and set(fmt["columns"]) == set(dataset.column_names)
+
+
 def supports_forked_tables() -> bool:
     """Whether workers can inherit the parent's memory: a run's inputs reach them unpickled."""
     return "fork" in multiprocessing.get_all_start_methods()

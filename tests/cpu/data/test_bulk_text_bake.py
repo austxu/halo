@@ -111,6 +111,22 @@ def test_the_bulk_encoder_runs_only_inside_a_scratch_block(tmp_path, monkeypatch
     assert len(tokenized) and any(name.startswith("cache-") for name in os.listdir(tmp_path / "cache"))
 
 
+@pytest.mark.parametrize("num_proc", [1, 2])
+def test_text_bake_uses_the_dataset_transform(tmp_path, num_proc) -> None:
+    def rewrite(batch):
+        if "text" in batch:
+            return {**batch, "text": ["fox" for _ in batch["text"]]}
+        return batch
+
+    tokenizer = build_word_level_tokenizer()
+    rows = Dataset.from_dict({"text": ["dog", "dog"]}).with_transform(rewrite)
+    config = PreprocessingConfig(model_name_or_path="fake/model", mode="text", max_length=16, num_proc=num_proc)
+    with scratch_dataset_maps(str(tmp_path / "scratch")):
+        encoded = tokenize_dataset(rows, tokenizer, config)
+    expected = tokenizer("fox", add_special_tokens=False)["input_ids"] + [tokenizer.eos_token_id]
+    assert encoded.with_format(None)["input_ids"][:] == [expected, expected]
+
+
 def test_a_split_of_rejected_rows_is_refused(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
     config = PreprocessingConfig(model_name_or_path="fake/model", mode="text", max_length=16, num_proc=2)

@@ -22,7 +22,7 @@ from datasets.table import MemoryMappedTable
 from multiprocess.reduction import ForkingPickler
 from trl.data_utils import _pack_bfd, _pack_wrapped
 
-from halo.data.pipeline.forked_tables import build_tables_in_forks, supports_forked_tables
+from halo.data.pipeline.forked_tables import build_tables_in_forks, has_plain_rows, supports_forked_tables
 from halo.data.pipeline.map_cache_key import (
     map_cache_file_name,
     packed_cache_file_name,
@@ -127,7 +127,7 @@ def ensure_cache_dir() -> str:
 def memory_map_rows(dataset: Dataset, num_proc: int | None) -> Dataset:
     """COLLECTIVE: ``dataset`` for a map on ``num_proc`` workers. Rows held in memory are written to the cache dir and
     memory-mapped, so a worker opens the file where it would be sent a pickled copy of its rows."""
-    if not _maps_in_workers(num_proc) or dataset.cache_files or not len(dataset):
+    if not _maps_in_workers(num_proc) or dataset.cache_files or not len(dataset) or not has_plain_rows(dataset):
         return dataset
     path = os.path.join(ensure_cache_dir(), f"rows-{dataset._fingerprint}.arrow")
     # Renamed into place, so a rank never maps the file another rank is still writing.

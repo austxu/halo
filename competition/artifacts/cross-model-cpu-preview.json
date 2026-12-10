@@ -1,0 +1,179 @@
+{
+  "scope": "Exploratory earlier revision, 16 pinned CPUs, one launch per side per attempt, all bases before candidates. First attempt preempted; restarted runner terminated. All available unpaired baselines retained.",
+  "base": "f954f04cc568610049f7ce008da531ad5d620661",
+  "head": "d53ea5c9688a84bc6e780861a7d693f9832ea97e",
+  "attempts": [
+    {
+      "qwen3-4b-data-processing-cpu16": {
+        "base_1": {
+          "input_rows_per_second": 2382.5407414466786,
+          "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211",
+          "output_rows": 22199,
+          "output_tokens": 90590358
+        },
+        "cand_1": {
+          "input_rows_per_second": 6005.284650492433,
+          "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211",
+          "output_rows": 22199,
+          "output_tokens": 90590358
+        },
+        "gain": 2.5205380735046843
+      },
+      "qwen3-4b-tokenization-cpu16": {
+        "base_1": {
+          "tokens_per_second": 2745503.1838523312,
+          "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62",
+          "tokenized_rows": 100000,
+          "total_tokens": 103997880
+        },
+        "cand_1": {
+          "tokens_per_second": 5682533.994208923,
+          "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62",
+          "tokenized_rows": 100000,
+          "total_tokens": 103997880
+        },
+        "gain": 2.0697604823883395
+      },
+      "mistral-small-4-data-processing-cpu16": {
+        "base_1": {
+          "input_rows_per_second": 2925.60194259969,
+          "content_sha256": "89efddbd0d516ae1ad15d18e00bcb2a882e80af2f522a72263dbad0a57e27fc6",
+          "output_rows": 22345,
+          "output_tokens": 91192682
+        },
+        "cand_1": {
+          "input_rows_per_second": 6913.716814159292,
+          "content_sha256": "89efddbd0d516ae1ad15d18e00bcb2a882e80af2f522a72263dbad0a57e27fc6",
+          "output_rows": 22345,
+          "output_tokens": 91192682
+        },
+        "gain": 2.3631775442477876
+      },
+      "mistral-small-4-tokenization-cpu16": {
+        "base_1": {
+          "tokens_per_second": 3438669.53073427,
+          "content_sha256": "2302182d59ddcbff38381957cfbe464e72e473f94ac58835da16a0c783154a82",
+          "tokenized_rows": 100000,
+          "total_tokens": 104641091
+        },
+        "cand_1": {
+          "tokens_per_second": 7341553.446994962,
+          "content_sha256": "2302182d59ddcbff38381957cfbe464e72e473f94ac58835da16a0c783154a82",
+          "tokenized_rows": 100000,
+          "total_tokens": 104641091
+        },
+        "gain": 2.1349982548126096
+      },
+      "gpt-oss-20b-data-processing-cpu16": {
+        "base_1": {
+          "input_rows_per_second": 2845.6788366864916,
+          "content_sha256": "9382032f05dafc72ba7ffa6eab679b73056873d8d2ef817dc4007985fd17982f",
+          "output_rows": 21652,
+          "output_tokens": 88351955
+        }
+      },
+      "nemotron-3.5-lightning-data-processing-cpu16": {
+        "base_1": {
+          "input_rows_per_second": 3006.5241574216047,
+          "content_sha256": "5e066c2e6325bb9d74d66313037e484b999a13a1860f718d45a9566c72d66486",
+          "output_rows": 22345,
+          "output_tokens": 91192683
+        }
+      },
+      "inkling2-small-data-processing-cpu16": {
+        "base_1": {
+          "input_rows_per_second": 2789.8672023211693,
+          "content_sha256": "c7415b4f7c9a5ecfc5215eed725aad72e4471a30d70e7b981e797b413b9676ed",
+          "output_rows": 23469,
+          "output_tokens": 95781865
+        }
+      }
+    },
+    {
+      "qwen3-4b-data-processing-cpu16": {
+        "base_1": {
+          "input_rows_per_second": 2395.1522119230676,
+          "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211",
+          "output_rows": 22199,
+          "output_tokens": 90590358
+        },
+        "cand_1": {
+          "input_rows_per_second": 6119.202056051891,
+          "content_sha256": "f96a80787a9fa0b95ae2d88fb1ee81558235df3e703c5043fb928f9cd61f4211",
+          "output_rows": 22199,
+          "output_tokens": 90590358
+        },
+        "gain": 2.554828050422225
+      },
+      "qwen3-4b-tokenization-cpu16": {
+        "base_1": {
+          "tokens_per_second": 2625980.380749955,
+          "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62",
+          "tokenized_rows": 100000,
+          "total_tokens": 103997880
+        },
+        "cand_1": {
+          "tokens_per_second": 6421679.257333135,
+          "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62",
+          "tokenized_rows": 100000,
+          "total_tokens": 103997880
+        },
+        "gain": 2.445440683566404
+      },
+      "mistral-small-4-data-processing-cpu16": {
+        "base_1": {
+          "input_rows_per_second": 2562.9196780972884,
+          "content_sha256": "89efddbd0d516ae1ad15d18e00bcb2a882e80af2f522a72263dbad0a57e27fc6",
+          "output_rows": 22345,
+          "output_tokens": 91192682
+        },
+        "cand_1": {
+          "input_rows_per_second": 7179.266278986287,
+          "content_sha256": "89efddbd0d516ae1ad15d18e00bcb2a882e80af2f522a72263dbad0a57e27fc6",
+          "output_rows": 22345,
+          "output_tokens": 91192682
+        },
+        "gain": 2.8012061167348694
+      },
+      "mistral-small-4-tokenization-cpu16": {
+        "base_1": {
+          "tokens_per_second": 3256345.6370075485,
+          "content_sha256": "2302182d59ddcbff38381957cfbe464e72e473f94ac58835da16a0c783154a82",
+          "tokenized_rows": 100000,
+          "total_tokens": 104641091
+        },
+        "cand_1": {
+          "tokens_per_second": 7845363.78086992,
+          "content_sha256": "2302182d59ddcbff38381957cfbe464e72e473f94ac58835da16a0c783154a82",
+          "tokenized_rows": 100000,
+          "total_tokens": 104641091
+        },
+        "gain": 2.4092540090675065
+      },
+      "gpt-oss-20b-data-processing-cpu16": {
+        "base_1": {
+          "input_rows_per_second": 3017.5925646519204,
+          "content_sha256": "9382032f05dafc72ba7ffa6eab679b73056873d8d2ef817dc4007985fd17982f",
+          "output_rows": 21652,
+          "output_tokens": 88351955
+        }
+      },
+      "nemotron-3.5-lightning-data-processing-cpu16": {
+        "base_1": {
+          "input_rows_per_second": 3134.304967873374,
+          "content_sha256": "5e066c2e6325bb9d74d66313037e484b999a13a1860f718d45a9566c72d66486",
+          "output_rows": 22345,
+          "output_tokens": 91192683
+        }
+      },
+      "inkling2-small-data-processing-cpu16": {
+        "base_1": {
+          "input_rows_per_second": 2754.3656695862946,
+          "content_sha256": "c7415b4f7c9a5ecfc5215eed725aad72e4471a30d70e7b981e797b413b9676ed",
+          "output_rows": 23469,
+          "output_tokens": 95781865
+        }
+      }
+    }
+  ]
+}

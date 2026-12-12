@@ -92,10 +92,15 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.model.name != MODEL_REV:
         parser.error(f"expected the cached Gemma 4 snapshot at {MODEL_REV}")
-    with args.raw.open("rb") as stream:
-        if (
-            hashlib.file_digest(stream, "sha256").hexdigest()
-            != "a5ea98fd971160e0e31cd2016b291e416a17ecf5a67fcc15f7f4efeffa2ba6b5"
-        ):
-            parser.error("input differs from the measured 128-row parquet file")
+    # Writers can produce different parquet bytes from the same rows. Verify the texts in training order.
+    import pyarrow.parquet as pq
+
+    texts = pq.read_table(args.raw, columns=["text"]).column("text").to_pylist()
+    digest = hashlib.sha256()
+    for text in texts:
+        data = text.encode("utf-8")
+        digest.update(len(data).to_bytes(8, "little"))
+        digest.update(data)
+    if len(texts) != 128 or digest.hexdigest() != "feb2c2f9d44a9595e358699d09a5d75409a96c398914c61faa3d797368f32b87":
+        parser.error("input differs from the measured 128-row sample")
     measure(args.tree, args.model, args.raw, args.output)

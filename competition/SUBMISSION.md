@@ -19,7 +19,7 @@ Gemma 4’s tokenizer treats a whole document as one BPE word. Forked workers no
 words only where no vocabulary token can span the cut, and stream packed Arrow tables into the output.
 The reference kit checks that the resulting rows and batch digests match. The GPU work adds selective
 recomputation for Gemma’s expert layers, releases shared key/value states after each step, and speeds up
-sliding and global attention. Shared LoRA and rotary-kernel work is credited to this team’s opt-meta entry.
+sliding and global attention. Shared LoRA, rotary-kernel and frozen media-stack placement work is credited to this team’s opt-meta entry.
 
 ## Result
 
@@ -64,7 +64,7 @@ This entry builds on Halo and its pinned dependencies, including the tokenizer a
 
 ## Limits
 
-The original CPU and GPU sweeps predate the guards for transformed datasets and mixed rotary-table batch sizes. The joint workload includes both guards. Its preparation share applies to this short workload. These timings predate the final guards for mutable attention masks, partial gradients, nonstandard tokenizer settings and transformed conversations. The earlier seven-point H100 sweep used this entry’s custom row and has one observation per side at each point. Some short runs
+The original CPU and GPU sweeps predate the guards for transformed datasets and mixed rotary-table batch sizes. The joint workload includes both guards. Its preparation share applies to this short workload. These timings predate the final guards for mutable attention masks, partial gradients, nonstandard tokenizers, transformed conversations, LoRA child hooks and shared media weights. The earlier seven-point H100 sweep used this entry’s custom row and has one observation per side at each point. Some short runs
 are host-bound. At batch size one the candidate used more GPU memory. The largest absolute difference
 in final loss was 0.0155 at `4096x1`. Full-weight EP2 and EP8 training remain unmeasured.
 

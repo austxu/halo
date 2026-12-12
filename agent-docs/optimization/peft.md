@@ -361,7 +361,7 @@ What the plan spends is device memory, so a run it drives holds on the host the 
 
 - **What moves.** Each outermost `nn.ModuleList` inside a tower or projector that `media_module_names` (`halo/models/introspection/module_tree.py`) finds and that trains nothing: 3.4 GiB of vision layers on Muse Glimmer 30B, which raised the reference row's throughput by 2% to 3.5% at 2,048 tokens and above.
 - **A media row.** The first call of a tower moves its stacks back for the rest of the run and logs a warning; the plan spends nothing in that step, which had measured its free memory without them. `HALO_HOST_MEDIA_TOWERS=0` holds them on the device from the start, which a run with media rows should set.
-- **Never moved.** The model's first parameter, which `model.device` reads; a tower with a trainable parameter or an adapter; anything on a device that is not CUDA.
+- **Never moved.** A stack with a multiply registered parameter or buffer, or state spanning multiple devices; the model's first parameter, which `model.device` reads; a tower with a trainable parameter or an adapter; anything on a device that is not CUDA.
 - **Cost.** The moved bytes in host memory, and parameters on two devices while `train()` runs. Every stack is back on its device when `train()` returns.
 - **Not done: the input embedding.** Looking a frozen, untied embedding table up on the host frees 2.5 GiB more on Muse Glimmer 30B and measured 8% to 11% slower at every point of 2,048 tokens and above: the module's norm then runs on the CPU and each step waits for the device.
 - **Tests.** `tests/cpu/models/test_host_weights.py` holds which stacks are chosen; `tests/gpu/models/test_host_weights.py` holds the moves, the restore on a media call and the knob.

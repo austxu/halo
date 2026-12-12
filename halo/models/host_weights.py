@@ -4,8 +4,10 @@ layer stacks of a composite's media towers, which the first media row brings bac
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from itertools import chain
 
 import torch
 from torch import nn
@@ -28,7 +30,8 @@ def _is_idle(module: nn.Module, anchor: nn.Parameter | None) -> bool:
 
 def idle_media_stacks(model: nn.Module) -> list[tuple[nn.Module, nn.ModuleList]]:
     """``(tower, stack)`` for each outermost ``nn.ModuleList`` inside a media tower that trains nothing. A stack that
-    holds the model's first parameter stays, as ``model.device`` reads that parameter."""
+    holds the model's first parameter stays, as ``model.device`` reads that parameter. Stacks with shared parameters
+    or buffers, or state on multiple devices, keep their existing placement."""
     anchor = next(model.parameters(), None)
     found: list[tuple[nn.Module, nn.ModuleList]] = []
     for name in media_module_names(model):
@@ -41,7 +44,17 @@ def idle_media_stacks(model: nn.Module) -> list[tuple[nn.Module, nn.ModuleList]]
             if isinstance(module, nn.ModuleList) and not nested and _is_idle(module, anchor):
                 stacks.append(module)
         found.extend((tower, stack) for stack in stacks)
-    return found
+    if not found:
+        return []
+    # Moving one registration of a tied tensor can move another user's state or break the tie.
+    registrations = chain(model.named_parameters(remove_duplicate=False), model.named_buffers(remove_duplicate=False))
+    counts = Counter(id(tensor) for _, tensor in registrations)
+    eligible = []
+    for tower, stack in found:
+        device = next(stack.parameters()).device
+        if all(counts[id(t)] == 1 and t.device == device for t in chain(stack.parameters(), stack.buffers())):
+            eligible.append((tower, stack))
+    return eligible
 
 
 def _device_bytes(module: nn.Module) -> int:

@@ -63,6 +63,7 @@ Only single-H100 training was measured. The two largest batches show a first-ste
 traced to the norm kernels. Within each measured point, even the farthest-apart base and head repeats
 used at most 70.6% of the kit's allowance for mean loss. Host placement uses about 3.5 GiB more host
 memory. A subsequent startup check preserves the placement of media stacks that share tensors or span devices.
+LoRA layers with customized child calls now use PEFT’s forward. The H100 timings precede both guards.
 Unfreezing a parameter after the first step and labels outside the vocabulary differ from base behavior.
 The manifest records the gradient comparison, fallback paths, memory limits and untested configurations.
 

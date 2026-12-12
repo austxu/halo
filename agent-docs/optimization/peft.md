@@ -322,6 +322,7 @@ The fused forward takes a call whose base layer is a plain `nn.Linear` and whose
 
 - a disabled or merged layer, DoRA or another variant, a `lora_bias`;
 - a base layer that is not exactly `nn.Linear`, such as a `Conv1D` or a subclass, and a base PEFT wraps in a layer class of its own, as it does a bitsandbytes one;
+- custom forwards or hooks on the base, adapter projections or dropout, and globally registered module hooks;
 - a call with `adapter_names` or any other argument;
 - fp32 weights under bf16 autocast.
 

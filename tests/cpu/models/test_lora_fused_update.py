@@ -157,6 +157,18 @@ def test_one_node_gives_the_input_a_single_gradient(monkeypatch, dropout):
     _assert_matches_pefts(layer, x)
 
 
+@pytest.mark.parametrize("name", ["base_layer", "lora_A", "lora_B", "lora_dropout"])
+def test_hooked_projections_keep_pefts_forward(name):
+    layer = _frozen_base_layer(0.0)
+    module = getattr(layer, name)
+    if name != "base_layer":
+        module = module["default"]
+    module.register_forward_hook(lambda _, inputs, out: out * 2)
+    x = _input(2, 5)
+    _assert_matches_pefts(layer, x)
+    assert not fusable_adapters(layer, x, (), {})
+
+
 def test_one_node_without_its_mask_fails_the_comparison(monkeypatch):
     backward = torch.ops.aten.native_dropout_backward
     monkeypatch.setattr(torch.ops.aten, "native_dropout_backward", lambda grad, mask, scale: grad * scale)

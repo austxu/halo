@@ -305,6 +305,27 @@ def test_blockers_are_the_characters_before_a_space_inside_a_token() -> None:
     assert set(re.sub(r"\\(.)", r"\1", pattern[pattern.index("[") + 1 : pattern.index("]")])) == held | {"▁"}
 
 
+def test_stochastic_bpe_keeps_the_row_map() -> None:
+    tokenizer = build_whole_text_bpe(merges_across_spaces=False, dropout=0.1)
+    assert not supports_bulk_text_encoding(tokenizer, Dataset.from_dict({"text": ["the dog"]}), "text")
+
+
+def test_split_special_tokens_uses_the_backend(tmp_path) -> None:
+    tokenizer = build_whole_text_bpe(merges_across_spaces=False)
+    tokenizer.split_special_tokens = True
+    texts = ["the dog", "dog <eos> fox"] * 15
+    options = {"max_length": 100, "truncate": False, "append_eos": False}
+    got = encode_text_rows(
+        Dataset.from_dict({"text": texts}),
+        tokenizer,
+        text_field="text",
+        num_proc=2,
+        path_stem=str(tmp_path / "rows"),
+        **options,
+    )
+    assert got.to_list() == _row_map_rows(tokenizer, texts, **options).to_list()
+
+
 def test_a_unigram_tokenizer_keeps_the_row_map() -> None:
     """A map worker's pickled copy rounds its scores, so ties may break another way than in the copy a fork holds."""
     dataset = Dataset.from_dict({"text": ["the dog"]})

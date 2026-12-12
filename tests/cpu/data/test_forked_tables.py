@@ -124,7 +124,7 @@ def test_live_objects_are_frozen_for_the_block_alone() -> None:
         held = gc.get_freeze_count()
         more = [[index] for index in range(1000)]
         with live_objects_frozen():
-            assert gc.get_freeze_count() >= held + len(more)
+            assert more and gc.get_freeze_count() == held
         assert gc.get_freeze_count() >= held, "objects another owner froze were released"
     finally:
         gc.unfreeze()

@@ -118,7 +118,7 @@ def find_piece_split(backend: Tokenizer) -> PieceSplit | None:
     raw text. A piece then starts at each run of the delimiter (the normalized space) unless a vocabulary token spans
     that boundary: a merge across a cut would be such a token, so none can happen."""
     model = backend.model
-    if not isinstance(model, BPE) or model.dropout or model.ignore_merges:
+    if not isinstance(model, BPE) or model.dropout or model.ignore_merges or backend.encode_special_tokens:
         return None
     if model.continuing_subword_prefix or model.end_of_word_suffix or not model.unk_token:
         return None

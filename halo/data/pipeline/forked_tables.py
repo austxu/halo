@@ -160,16 +160,16 @@ def link_saved_rows(rows: Dataset, path: str) -> None:
 @contextlib.contextmanager
 def live_objects_frozen() -> Iterator[None]:
     """Within the block the objects alive at its start are out of the collector's generations, in this process and in
-    the workers it forks, so no collection of theirs walks what they inherit (a loaded vocabulary is over a million
-    objects); at its end they are back. The collector holds one frozen set, so where the process had frozen objects
-    before the block, they all stay frozen after it."""
-    held = gc.get_freeze_count()
+    the workers it forks. If the caller already owns a frozen generation, leave it alone: Python cannot unfreeze
+    just the objects added by this block."""
+    if gc.get_freeze_count():
+        yield
+        return
     gc.freeze()
     try:
         yield
     finally:
-        if not held:
-            gc.unfreeze()
+        gc.unfreeze()
 
 
 def build_tables_in_forks(

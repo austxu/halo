@@ -56,7 +56,8 @@ def supports_bulk_encoding(tokenizer: PreTrainedTokenizerBase) -> bool:
         return False
     if any(getattr(kind, name) is not getattr(PreTrainedTokenizerFast, name) for name in _CALL_PATH):
         return False
-    return isinstance(tokenizer.backend_tokenizer.model, _EXACTLY_PICKLED_MODELS)
+    model = tokenizer.backend_tokenizer.model
+    return isinstance(model, _EXACTLY_PICKLED_MODELS) and not (isinstance(model, BPE) and model.dropout)
 
 
 def supports_bulk_text_encoding(tokenizer: PreTrainedTokenizerBase, dataset: Dataset, text_field: str) -> bool:

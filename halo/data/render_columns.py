@@ -8,6 +8,7 @@ import pyarrow.compute as pc
 from datasets import Dataset, DatasetDict
 
 from halo.data.pipeline.coordinated_map import coordinated_filter, restore_document_format
+from halo.data.pipeline.forked_tables import has_plain_rows
 from halo.data.pipeline.map_cache_key import carry_cache_key, stamp_cache_key
 from halo.data.sources.paths import TRAIN_TEST_SPLITS, eval_split_name
 from halo.data.vlm_detection import VLM_RAW_IMAGE_COLUMNS
@@ -75,7 +76,7 @@ def filter_empty_conversations(dataset: Dataset, conversation_field: str, split_
     stamp_cache_key(dataset, dataset._fingerprint)
     desc = f"filtering empty {conversation_field} ({split_name})"
     stored = dataset.features.arrow_schema.field(conversation_field).type
-    if pa.types.is_list(stored) or pa.types.is_large_list(stored):
+    if has_plain_rows(dataset) and (pa.types.is_list(stored) or pa.types.is_large_list(stored)):
         kept = coordinated_filter(
             dataset.with_format("arrow"),
             has_conversation_rows,

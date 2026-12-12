@@ -50,6 +50,15 @@ def test_the_format_of_the_rows_is_kept() -> None:
     assert kept.format == rows.format
 
 
+def test_filter_respects_transformed_conversations() -> None:
+    def render(batch):
+        return {**batch, "messages": [[] if idx % 2 else [_TURN] for idx in batch["id"]]}
+
+    rows = _rows().with_transform(render)
+    kept = filter_empty_conversations(rows, "messages", "train")
+    assert kept.with_format(None)["id"][:] == [0, 2, 4, 6]
+
+
 def test_a_list_column_is_never_decoded(monkeypatch) -> None:
     seen = []
     real = render_columns.has_conversation_rows

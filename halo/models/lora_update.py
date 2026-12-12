@@ -29,6 +29,17 @@ def uses_fused_input_gradient() -> bool:
     return env_flag("HALO_LORA_FUSED_INPUT_GRADIENT", True)
 
 
+def _custom_call(module: nn.Module) -> bool:
+    """Bypassing a child module's call would also skip its per-instance forward or hooks."""
+    return bool(
+        "forward" in vars(module)
+        or module._forward_hooks
+        or module._forward_pre_hooks
+        or module._backward_hooks
+        or module._backward_pre_hooks
+    )
+
+
 def fusable_adapters(layer: LoraLinear, x: torch.Tensor, args: tuple, kwargs: dict) -> list[str]:
     """The active adapters of ``layer`` the fused forward accumulates for ``x``, empty where PEFT's forward runs: the
     knob off, any extra argument, adapters disabled or merged, a base layer that is not a plain ``nn.Linear``, an
@@ -36,8 +47,16 @@ def fusable_adapters(layer: LoraLinear, x: torch.Tensor, args: tuple, kwargs: di
     ``x``, where the in-place GEMM would meet operands of two dtypes."""
     if not uses_fused_lora_update() or args or kwargs or layer.disable_adapters or layer.merged:
         return []
+    hooks = nn.modules.module
+    if (
+        hooks._global_forward_hooks
+        or hooks._global_forward_pre_hooks
+        or hooks._global_backward_hooks
+        or hooks._global_backward_pre_hooks
+    ):
+        return []
     base = layer.base_layer
-    if type(base) is not nn.Linear or base.weight.dtype != x.dtype:
+    if _custom_call(base) or type(base) is not nn.Linear or base.weight.dtype != x.dtype:
         return []
     device_type = x.device.type
     if torch.is_autocast_enabled(device_type) and torch.get_autocast_dtype(device_type) != x.dtype:
@@ -45,6 +64,15 @@ def fusable_adapters(layer: LoraLinear, x: torch.Tensor, args: tuple, kwargs: di
     adapters = [adapter for adapter in layer.active_adapters if adapter in layer.lora_A]
     for adapter in adapters:
         lora_a, lora_b = layer.lora_A[adapter], layer.lora_B[adapter]
+        dropout = layer.lora_dropout[adapter]
+        if (
+            type(lora_a) is not nn.Linear
+            or type(lora_b) is not nn.Linear
+            or type(dropout).forward not in (nn.Dropout.forward, nn.Identity.forward)
+        ):
+            return []
+        if _custom_call(lora_a) or _custom_call(lora_b) or _custom_call(dropout):
+            return []
         if adapter in layer.lora_variant or lora_b.bias is not None:
             return []
         if lora_a.weight.dtype != x.dtype or lora_b.weight.dtype != x.dtype:

@@ -49,6 +49,26 @@ def test_a_tower_that_trains_anything_stays():
     assert idle_media_stacks(model) == []
 
 
+@pytest.mark.parametrize("alias", ["parameter", "buffer", "module"])
+def test_state_shared_with_the_text_path_stays(alias):
+    model = _Composite()
+    layer = model.vision_tower.layers[0][0]
+    if alias == "parameter":
+        model.decoder[0].weight = layer.weight
+    elif alias == "buffer":
+        layer.register_buffer("scale", torch.ones(WIDTH))
+        model.decoder[0].register_buffer("scale", layer.scale)
+    else:
+        model.decoder[0] = layer
+    assert idle_media_stacks(model) == []
+
+
+def test_a_stack_on_multiple_devices_keeps_its_placement():
+    model = _Composite()
+    model.vision_tower.layers[0].register_buffer("scale", torch.ones(WIDTH, device="meta"))
+    assert idle_media_stacks(model) == []
+
+
 def test_off_cuda_nothing_moves_and_no_hook_is_left():
     model = _Composite()
     with idle_weights_on_host(model, on_media_restore=pytest.fail) as freed:

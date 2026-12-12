@@ -143,7 +143,7 @@ class _CausalAttention(torch.autograd.Function):
         key, value = key.reshape(streams, seq, dim), value.reshape(streams, seq, dim)
         grad_query = torch.empty_like(query) if needs_query else None
         grad_key = torch.zeros(streams, seq, dim, device=query.device, dtype=torch.float32) if needs_key else None
-        grad_value = torch.zeros_like(grad_key) if needs_value else None
+        grad_value = torch.zeros(value.shape, device=value.device, dtype=torch.float32) if needs_value else None
         chunk = _chunk_queries(streams, group, seq)
         with torch.autocast(query.device.type, enabled=False):
             for first in range(0, seq, chunk):
@@ -186,8 +186,13 @@ def runs_gemm_backward(query: torch.Tensor, key: torch.Tensor, value: torch.Tens
         query.is_cuda
         and query.dtype in _KERNEL_DTYPES
         and query.dtype == key.dtype == value.dtype
-        and query.shape[-2] == key.shape[-2]
-        and query.shape[-1] == value.shape[-1]
+        and query.device == key.device == value.device
+        and query.ndim == key.ndim == value.ndim == 4
+        and query.numel() > 0
+        and key.shape == value.shape
+        and query.shape[0] == key.shape[0]
+        and query.shape[2:] == key.shape[2:]
+        and key.shape[1] > 0
         and query.shape[1] % key.shape[1] == 0
     )
 
@@ -196,5 +201,5 @@ def causal_attention(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor
     """``[B, H, S, D]`` causal attention of ``query`` over ``[B, H_kv, S, D]`` keys and values, the output of
     ``scaled_dot_product_attention(..., is_causal=True)`` on the KV heads repeated per query group (that call itself
     below :data:`GEMM_FORWARD_MIN_SEQ` positions). Callers check
-    :func:`runs_gemm_backward` first."""
+    :func:`runs_gemm_backward` and a positive scale first."""
     return _CausalAttention.apply(query, key, value, scale)

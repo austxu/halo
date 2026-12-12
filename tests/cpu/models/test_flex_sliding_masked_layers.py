@@ -493,5 +493,20 @@ def test_the_varlen_path_takes_only_wide_head_self_attention():
     assert not serves(q, k, mask[:1])
 
 
+@pytest.mark.parametrize("inference_mask", [False, True])
+def test_mutating_a_mask_invalidates_its_packed_and_causal_derivations(inference_mask):
+    q = torch.empty(1, 1, 4, 2)
+    with torch.inference_mode(inference_mask):
+        mask = torch.ones(1, 1, 4, 4, dtype=torch.bool).tril()
+        assert sdpa_flex_sliding._is_plain_causal(mask, q, None)
+        assert sdpa_flex_sliding.causal_documents(mask)[0].tolist() == [0, 4]
+        assert sdpa_flex_sliding.row_block_masks(mask) is not None
+        # Make a hole through a view, so the stale triangle would expose a masked key.
+        mask[0, 0][3, 1] = False
+        assert not sdpa_flex_sliding._is_plain_causal(mask, q, None)
+        assert sdpa_flex_sliding.causal_documents(mask) is None
+        assert sdpa_flex_sliding.row_block_masks(mask) is None
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

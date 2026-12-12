@@ -4,6 +4,7 @@ matmul attention or, past its budget, on mem-efficient attention with a GEMM bac
 
 from __future__ import annotations
 
+import functools
 import logging
 
 import torch
@@ -129,11 +130,29 @@ def interval_block_mask(first: torch.Tensor, last: torch.Tensor, kv_len: int) ->
     )
 
 
+def _memoize_mask(attribute):
+    """Reuse a mask derivation across layers, until a write through the mask or any view changes it."""
+
+    def decorate(derive):
+        @functools.wraps(derive)
+        def cached(mask):
+            if mask.is_inference():
+                return derive(mask)
+            version = mask._version
+            memo = getattr(mask, attribute, None)
+            if memo is None or memo[0] != version:
+                memo = (version, derive(mask))
+                setattr(mask, attribute, memo)
+            return memo[1]
+
+        return cached
+
+    return decorate
+
+
+@_memoize_mask(_BLOCK_MASKS_ATTR)
 def row_block_masks(attention_mask: torch.Tensor) -> list[BlockMask] | None:
     """``None`` when a row allows some query a non-contiguous set of keys, left to SDPA. Built once per mask."""
-    masks = getattr(attention_mask, _BLOCK_MASKS_ATTR, None)
-    if masks is not None:
-        return masks or None
     kv_len = attention_mask.shape[-1]
     masks = []
     for row in attention_mask.to(torch.bool):
@@ -142,15 +161,13 @@ def row_block_masks(attention_mask: torch.Tensor) -> list[BlockMask] | None:
             masks = []
             break
         masks.append(interval_block_mask(*intervals, kv_len))
-    setattr(attention_mask, _BLOCK_MASKS_ATTR, masks)
     return masks or None
 
 
+@_memoize_mask(_DOCUMENTS_ATTR)
 def causal_documents(attention_mask: torch.Tensor) -> tuple[torch.Tensor, int] | None:
     """``(cu_seqlens, max_len)`` when each query attends exactly its own document, from the document's first token up
     to itself; ``None`` for any other mask, which SDPA then serves. Built once per mask tensor."""
-    if hasattr(attention_mask, _DOCUMENTS_ATTR):
-        return getattr(attention_mask, _DOCUMENTS_ATTR)
     batch, _, seq, _ = attention_mask.shape
     positions = torch.arange(seq, dtype=torch.int32, device=attention_mask.device)
     causal = torch.ones((), dtype=torch.bool, device=attention_mask.device)
@@ -168,7 +185,6 @@ def causal_documents(attention_mask: torch.Tensor) -> tuple[torch.Tensor, int] |
         if causal.item():
             cu_seqlens = torch.cat([*starts, positions.new_tensor([batch * seq])])
             documents = cu_seqlens, int(cu_seqlens.diff().max())
-    setattr(attention_mask, _DOCUMENTS_ATTR, documents)
     return documents
 
 
@@ -410,38 +426,18 @@ def _varlen_serves(query: torch.Tensor, key: torch.Tensor, attention_mask: torch
     )
 
 
+@_memoize_mask(_PLAIN_CAUSAL_ATTR)
+def _has_causal_triangle(mask: torch.Tensor) -> bool:
+    seq = mask.shape[-1]
+    return bool((mask == torch.ones(seq, seq, dtype=torch.bool, device=mask.device).tril()).all())
+
+
 def _is_plain_causal(attention_mask: torch.Tensor | None, query: torch.Tensor, is_causal: bool | None) -> bool:
     """No mask on a causal call, or a mask that hides exactly each query's later keys. Compared once per mask."""
     if attention_mask is None:
         return bool(is_causal) or is_causal is None
-    plain = getattr(attention_mask, _PLAIN_CAUSAL_ATTR, None)
-    if plain is None:
-        seq = query.shape[-2]
-        plain = attention_mask.shape == (query.shape[0], 1, seq, seq) and bool(
-            (attention_mask == torch.ones(seq, seq, dtype=torch.bool, device=attention_mask.device).tril()).all()
-        )
-        setattr(attention_mask, _PLAIN_CAUSAL_ATTR, plain)
-    return plain
-
-
-def _gemm_backward_serves(
-    module: torch.nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: torch.Tensor | None,
-    is_causal: bool | None,
-) -> bool:
-    """A causal training call of a whole row with no other mask, on 16-bit heads once autocast has cast them."""
-    return (
-        uses_gemm_attention_backward()
-        and query.shape[-2] > 1
-        and query.shape[-2] == key.shape[-2]
-        and torch.is_grad_enabled()
-        and any(t.requires_grad for t in (query, key, value))
-        and runs_gemm_backward(*to_autocast_dtype(query, key, value))
-        and _is_plain_causal(attention_mask, query, is_causal)
-    )
+    seq = query.shape[-2]
+    return attention_mask.shape == (query.shape[0], 1, seq, seq) and _has_causal_triangle(attention_mask)
 
 
 def flex_sliding_attention(
@@ -484,19 +480,25 @@ def flex_sliding_attention(
         and query.shape[-1] == value.shape[-1]
         and not torch.backends.cuda.flash_sdp_enabled()
     )
-    gemm_backward = (in_window or (mem_efficient_only and attention_mask is None)) and _gemm_backward_serves(
-        module, query, key, value, attention_mask, is_causal
-    )
+    if (
+        (in_window or (mem_efficient_only and attention_mask is None))
+        and scale > 0
+        and uses_gemm_attention_backward()
+        and torch.is_grad_enabled()
+        and any(t.requires_grad for t in (query, key, value))
+        and query.shape[-2] > 1
+        and query.shape[-2] == key.shape[-2]
+    ):
+        inputs = to_autocast_dtype(query, key, value)
+        if runs_gemm_backward(*inputs) and _is_plain_causal(attention_mask, query, is_causal):
+            return causal_attention(*inputs, scale).transpose(1, 2).contiguous(), None
+        del inputs
     if (
         mem_efficient_only
         and query.shape[:-1].numel() * key.shape[-2] * _SAVED_BYTES_PER_SCORE <= MATMUL_GLOBAL_BUDGET_BYTES
-        and not gemm_backward
     ):
         causal = module.is_causal if is_causal is None else is_causal
         return _matmul_global_attention(query, key, value, attention_mask, scale, causal), None
-    if gemm_backward:
-        # SDPA's kernel keeps the forward, and its backward, several forwards long on these heads, is taken on GEMMs.
-        return causal_attention(*to_autocast_dtype(query, key, value), scale).transpose(1, 2).contiguous(), None
     if eligible and _flex_serves(module, query, key, value, attention_mask, sliding_window, scaling):
         block_masks = row_block_masks(attention_mask)
         if block_masks is not None:

@@ -101,6 +101,16 @@ def test_chunks_cover_every_query_once(dtype):
         )
 
 
+def test_value_only_adapter_matches_fp64(dtype):
+    query, key, value, probe = _inputs(dtype, seq=17)
+    value.requires_grad_()
+    actual = torch.autograd.grad((causal_attention(query, key, value, 0.125) * probe).sum(), value)[0]
+    reference_value = value.detach().double().requires_grad_()
+    reference = _matmul(query.double(), key.double(), reference_value, 0.125)
+    expected = torch.autograd.grad((reference * probe.double()).sum(), reference_value)[0]
+    assert fro_rel_err(actual.double(), expected) < FLOOR
+
+
 def test_a_wrong_scale_fails_the_comparison():
     dtype = torch.bfloat16
 
@@ -118,6 +128,7 @@ def run(ctx) -> dict:
     for dtype in DTYPES:
         record_check(checks, f"sdpa_forward[{dtype}]", lambda: test_sdpa_forward_and_gemm_backward_match_fp64(dtype))
         record_check(checks, f"gemm_forward[{dtype}]", lambda: test_gemm_forward_and_backward_match_fp64(dtype))
+        record_check(checks, f"value_only[{dtype}]", lambda: test_value_only_adapter_matches_fp64(dtype))
         record_check(checks, f"chunks[{dtype}]", lambda: test_chunks_cover_every_query_once(dtype))
     record_check(checks, "wrong_scale", test_a_wrong_scale_fails_the_comparison)
     return {"checks": checks}

@@ -89,9 +89,8 @@ the default.
   - `HALO_QSA_KERNEL=off`: the QSA layers of Qwen3.8-Flash-Next, which go back
     to tiled SDPA.
   - `HALO_GATED_RESIDUAL_KERNELS=0`: the gated residuals of Qwen3.8-Flash-Next.
-  - `HALO_MUSE_GLIMMER_NORM_KERNELS=0`: the norms of Muse Glimmer's decoder layers.
-  - `HALO_MUSE_GLIMMER_GATE_KERNEL=0`: the gate product of Muse Glimmer's MLPs.
-  - `HALO_MUSE_GLIMMER_ROTARY_KERNEL=0`: the rotary position embedding of Muse Glimmer's attention.
+  - `HALO_GEMM_ATTENTION_BACKWARD=0`: chunked score recomputation for causal attention.
+  - `HALO_GEMMA4_ROTARY_KERNEL=0`: the rotary position embedding in Gemma 4 text attention.
   - `HALO_SFT_FUSED_HEAD_LOSS=0`: the head and loss kernel of a single-GPU SFT
     run with a frozen head, which goes back to full logits.
   - `HALO_SELECTIVE_RECOMPUTE=0`: the memory a single-GPU SFT run spends on

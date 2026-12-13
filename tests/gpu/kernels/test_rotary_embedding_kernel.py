@@ -1,22 +1,22 @@
 #!/usr/bin/env python
 """The rotary kernels on CUDA against upstream's eager ops, output and gradient bit for bit, over one table row per
-batch row and one shared by the batch; swapped tables as the control; then a tiny Muse Glimmer whose attentions must
+batch row and one shared by the batch; swapped tables as the control; then a tiny Gemma 4 whose attentions must
 run them and give the knob-off loss and gradients through both checkpointing modes."""
 
 import contextlib
 import os
 
 import torch
-from transformers.models.muse_glimmer import modeling_muse_glimmer
+from transformers.models.gemma4 import modeling_gemma4
 
 import halo.kernels.rotary_embedding as rotary_module
 from halo.kernels.rotary_embedding import KERNEL_DTYPES, rotary_embedding, runs_rotary_kernel
-from halo.models.families.muse_glimmer import apply_muse_glimmer_patches
+from halo.models.families.gemma4 import apply_gemma4_patches
 from tests.common.harness import gpu_test_main, record_check
 from tests.common.numerics import fro_rel_err
-from tests.common.tiny_models import TINY_DENSE_FAMILIES, tiny_family_model
+from tests.common.tiny_models import TINY_MOE_FAMILIES, tiny_family_model
 
-KNOB = "HALO_MUSE_GLIMMER_ROTARY_KERNEL"
+KNOB = "HALO_GEMMA4_ROTARY_KERNEL"
 # More pairs than one program covers, and a count off a multiple of its block.
 BATCH, HEADS, TOKENS, HEAD_DIM = 3, 5, 41, 14
 MODEL_LOSS_TOL = 1e-5
@@ -54,7 +54,7 @@ def counted_launches():
 
 def _eager(states, cos, sin):
     cos, sin = cos.unsqueeze(1), sin.unsqueeze(1)
-    return (states * cos) + (modeling_muse_glimmer.rotate_half(states) * sin)
+    return (states * cos) + (modeling_gemma4.rotate_half(states) * sin)
 
 
 def _vjp(embed, states, cos, sin):
@@ -99,7 +99,7 @@ def _loss_and_grads(model, batch, mode: str, forwards: int):
     with knob(mode), counted_launches() as launches:
         loss = model(use_cache=False, **batch).loss
         loss.backward()
-    rotated = sum(type(module).__name__ == "MuseGlimmerTextAttention" for module in model.modules())
+    rotated = sum(type(module).__name__ == "Gemma4TextAttention" for module in model.modules())
     # Query and key, each forward and once backward.
     expected = 2 * (forwards + 1) * rotated if mode == "1" else 0
     assert rotated > 0 and len(launches) <= expected, f"{len(launches)} launches for {rotated} attentions"
@@ -109,9 +109,9 @@ def _loss_and_grads(model, batch, mode: str, forwards: int):
 
 def test_model_matches_upstream(reentrant):
     torch.manual_seed(0)
-    model = tiny_family_model(TINY_DENSE_FAMILIES["muse_glimmer"]).cuda().train()
+    model = tiny_family_model(TINY_MOE_FAMILIES["gemma4_text"]).cuda().train()
     generator = torch.Generator().manual_seed(5)
-    input_ids = torch.randint(5, model.config.text_config.vocab_size, (2, 19), generator=generator).cuda()
+    input_ids = torch.randint(5, model.config.vocab_size, (2, 19), generator=generator).cuda()
     batch = {"input_ids": input_ids, "labels": input_ids.clone()}
     forwards = 1
     if reentrant is not None:
@@ -128,7 +128,7 @@ def test_model_matches_upstream(reentrant):
 
 @gpu_test_main(exact_world_size=1, prefix="rotary_embedding_kernel", partial_state=False)
 def run(ctx) -> dict:
-    apply_muse_glimmer_patches()
+    apply_gemma4_patches()
     checks: dict[str, bool] = {}
     for dtype in KERNEL_DTYPES:
         for table_rows in (BATCH, 1):

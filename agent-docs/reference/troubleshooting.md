@@ -362,9 +362,8 @@ Halo's fused kernels, the MoE ones, the hyper-connection ones and the flex-slidi
 - **Fused GLU** (`halo/kernels/fused_glu.py`, every expert and dense-MLP combine, grouped and loop paths alike): `HALO_FUSED_GLU=0` runs each combine through its eager form on CUDA too, and the EP layers' construction lines read `glu_combine=eager`. On CPU tensors, and for an activation the kernels do not compute exactly, the eager form runs anyway.
 - **Hyper-connection kernels** (`halo/kernels/hyper_connection.py`, GLM-5 Next and DeepSeek-V4): `HALO_HC_KERNELS=0` runs upstream's forwards unpatched.
 - **Gated-residual kernels** (`halo/kernels/gated_residual.py`, Qwen3.8-Flash-Next): `HALO_GATED_RESIDUAL_KERNELS=0` runs upstream's forward.
-- **Muse Glimmer norm kernels** (the grouped RMS norm of `halo/kernels/gated_residual.py`): `HALO_MUSE_GLIMMER_NORM_KERNELS=0` runs upstream's forwards.
-- **Muse Glimmer gate kernel** (`halo/kernels/gated_product.py`): `HALO_MUSE_GLIMMER_GATE_KERNEL=0` runs upstream's MLP forward.
-- **Muse Glimmer rotary kernel** (`halo/kernels/rotary_embedding.py`): `HALO_MUSE_GLIMMER_ROTARY_KERNEL=0` runs upstream's `apply_rotary_pos_emb`.
+- **Chunked causal attention** (`halo/kernels/causal_attention_backward.py`): `HALO_GEMM_ATTENTION_BACKWARD=0` restores the original forward and backward paths.
+- **Gemma 4 rotary kernel** (`halo/kernels/rotary_embedding.py`): `HALO_GEMMA4_ROTARY_KERNEL=0` runs upstream's `apply_rotary_pos_emb`.
 - **Head cross-entropy kernel** (`halo/kernels/head_cross_entropy.py`, single-process SFT with a frozen head): `HALO_SFT_FUSED_HEAD_LOSS=0` keeps the logits path.
 - **Selective recompute** (no kernel: cached LoRA outputs and unchecked layers in a single-process SFT run): `HALO_SELECTIVE_RECOMPUTE=0` recomputes every checkpointed layer in full, which is also the first thing to try on an out-of-memory error late in such a run.
 - **Native RMSNorm** (a Liger role): `liger_kernel_config: {rms_norm: false}` keeps the family's own norm, and `use_liger_kernel: false` turns off every Liger role.

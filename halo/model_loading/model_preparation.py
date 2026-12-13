@@ -42,7 +42,6 @@ from halo.models.attention.selection import (
 )
 from halo.models.families.gemma4 import apply_gemma4_patches
 from halo.models.families.inkling2 import apply_inkling2_patches
-from halo.models.families.muse_glimmer import apply_muse_glimmer_patches
 from halo.models.families.muse_spark import apply_muse_spark_patches
 from halo.models.families.nemotron_h import apply_nemotron_h_patches
 from halo.models.families.qwen4_exp.forwards import apply_qwen4_exp_patches, verify_qwen4_exp_patched
@@ -203,10 +202,6 @@ def apply_family_patches(model_config, attn_implementation: str | None) -> str |
     # Else each layer's rotary embedding runs eight elementwise kernels over its queries and its keys.
     if model_type_matches(model_config, "gemma4"):
         apply_gemma4_patches()
-    # Else each sandwich norm and each query and key norm of a layer runs some eight kernels over fp32 copies of its
-    # input, forward, in the checkpoint recompute and backward.
-    if model_type_matches(model_config, "muse_glimmer"):
-        apply_muse_glimmer_patches()
     # Else its residual gates, which transformers keeps in fp32, mix the residual stream in bf16 after the run dtype cast.
     if model_type_matches(model_config, "muse_spark"):
         apply_muse_spark_patches()

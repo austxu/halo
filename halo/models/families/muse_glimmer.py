@@ -15,12 +15,12 @@ from transformers.models.muse_glimmer import modeling_muse_glimmer
 
 from halo.env import env_flag
 from halo.kernels.fused_glu import is_silu_activation
-from halo.kernels.gated_product import gated_product, runs_gated_product_kernel, warm_gated_product
+from halo.kernels.gated_product import gated_product, warm_gated_product
 from halo.kernels.gated_residual import grouped_rms_norm
 from halo.kernels.rotary_embedding import rotary_embedding, runs_rotary_kernel, warm_rotary_embedding
 from halo.log import warn_once
 from halo.models.gradient_checkpointing import patch_layer_forward
-from halo.models.kernel_warmups import register_kernel_warmup
+from halo.models.kernel_warmups import register_kernel_warmup, warm_projection_kernels
 from halo.models.upstream.upstream_guard import verify_upstream_parameters
 from halo.runtime.ranks import is_global_main_process
 
@@ -139,9 +139,7 @@ def _build_mlp_forward(original):
         if not uses_gate_kernel() or not x.is_cuda or not _has_silu_gate(self):
             return original(self, x)
         gate, up = self.gate_proj(x), self.up_proj(x)
-        if not runs_gated_product_kernel(gate, up):
-            return self.down_proj(self.act_fn(gate) * up)
-        return self.down_proj(gated_product(gate, up))
+        return self.down_proj(gated_product(gate, up, silu=self.act_fn))
 
     setattr(forward, _FORWARD_ATTR, True)
     return forward
@@ -189,31 +187,19 @@ def warm_norm_kernels(model: nn.Module) -> None:
 
 
 def warm_gate_kernels(model: nn.Module) -> None:
-    """Compile the gate-product kernels for each dtype a CUDA MLP of ``model`` hands them: its projections' own and,
-    under autocast, bf16 or fp16. Rank-local, no collective; a no-op with the knob off."""
-    if not uses_gate_kernel() or not torch.cuda.is_available():
-        return
-    layouts = set()
-    for module in model.modules():
-        if isinstance(module, modeling_muse_glimmer.MuseGlimmerTextMLP):
-            weight = module.down_proj.weight
-            layouts |= {(weight.device, weight.dtype), (weight.device, torch.bfloat16), (weight.device, torch.float16)}
-    for device, dtype in sorted(layouts, key=str):
-        warm_gated_product(device, dtype)
+    if uses_gate_kernel():
+        weights = (
+            m.down_proj.weight for m in model.modules() if isinstance(m, modeling_muse_glimmer.MuseGlimmerTextMLP)
+        )
+        warm_projection_kernels(weights, warm_gated_product)
 
 
 def warm_rotary_kernels(model: nn.Module) -> None:
-    """Compile the rotary kernels for each dtype a CUDA attention of ``model`` hands them: its projections' own and,
-    under autocast, bf16 or fp16. Rank-local, no collective; a no-op with the knob off."""
-    if not uses_rotary_kernel() or not torch.cuda.is_available():
-        return
-    layouts = set()
-    for module in model.modules():
-        if isinstance(module, modeling_muse_glimmer.MuseGlimmerTextAttention):
-            weight = module.q_proj.weight
-            layouts |= {(weight.device, weight.dtype), (weight.device, torch.bfloat16), (weight.device, torch.float16)}
-    for device, dtype in sorted(layouts, key=str):
-        warm_rotary_embedding(device, dtype)
+    if uses_rotary_kernel():
+        weights = (
+            m.q_proj.weight for m in model.modules() if isinstance(m, modeling_muse_glimmer.MuseGlimmerTextAttention)
+        )
+        warm_projection_kernels(weights, warm_rotary_embedding)
 
 
 def apply_muse_glimmer_patches() -> None:

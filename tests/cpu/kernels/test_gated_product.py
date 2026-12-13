@@ -29,6 +29,13 @@ def test_off_cuda_the_product_is_the_eager_ops():
     assert all(torch.equal(a, b) for a, b in zip(grads, reference_grads, strict=True))
 
 
+def test_eager_fallback_preserves_the_activation_hook():
+    gate, up = _pair()
+    silu = torch.nn.SiLU()
+    silu.register_forward_hook(lambda module, args, out: out + 1)
+    assert torch.equal(gated_product(gate, up, silu=silu), (F.silu(gate) + 1) * up)
+
+
 @pytest.mark.parametrize(
     ("gate", "up"),
     [

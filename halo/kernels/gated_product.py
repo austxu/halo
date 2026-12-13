@@ -79,11 +79,11 @@ def runs_gated_product_kernel(gate: torch.Tensor, up: torch.Tensor) -> bool:
     )
 
 
-def gated_product(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+def gated_product(gate: torch.Tensor, up: torch.Tensor, *, silu=torch.nn.functional.silu) -> torch.Tensor:
     """``silu(gate) * up``, rounded as the eager ops round it; on the kernels where ``runs_gated_product_kernel``,
-    else the eager ops themselves."""
+    else use the caller's SiLU so its hooks still run."""
     if not runs_gated_product_kernel(gate, up):
-        return torch.nn.functional.silu(gate) * up
+        return silu(gate) * up
     return _GatedProduct.apply(gate, up)
 
 

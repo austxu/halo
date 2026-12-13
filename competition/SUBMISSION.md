@@ -13,6 +13,8 @@ update this file in the same commit as the manifest, and state no number here th
 - Team lead: @austxu
 - Branch of the public fork that holds the final code: feature/gemma-step-time
 
+[Public writeup](https://huggingface.co/spaces/austxu/halo-gemma)
+
 ## What changed and why
 
 Gemma 4 replaces spaces before its space splitter runs, so ordinary text reaches BPE in one piece.

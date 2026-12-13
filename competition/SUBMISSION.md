@@ -26,7 +26,9 @@ sliding and global attention. Shared LoRA, rotary-kernel and frozen media-stack 
 **CPU data processing improved 7.065×**, from 2,454.3 to 17,340.0 rows/s on 16 pinned CPUs. The official
 FineWeb-Edu row used three interleaved repeats per side after warm-up. All four checks passed.
 Median launch-to-exit time fell from 69.2 to 32.4 seconds. The CPU code was measured at `ba37890d`
-against `f954f04c`. Eight supplemental encoding checks matched the original row map.
+against `f954f04c`. A later clean run at `edf91796` produced the same 22,159 packed rows as the base and
+all eight original launches, including warm-ups. The base needed a retry at 13 GiB after running out of
+memory at 11 GiB. See `competition/artifacts/fresh-cpu-equivalence.json` for the hashes and limits.
 
 **Supplementary H100 training measurement.** One launch per side at each of seven configurations
 gave a geometric mean of 1.6836× token throughput and 1.4410× faster full 25-step trainer launches.

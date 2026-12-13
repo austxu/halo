@@ -1,0 +1,76 @@
+{
+  "purpose": "Check that the final CPU changes still produce the measured input IDs and sequence lengths. The reference result is the three-repeat Modal comparison in result-data-processing.json.",
+  "command": "python scripts/benchmarks/reference/compare.py measure gemma4-26b-a4b-data-processing-cpu16",
+  "container": "public.ecr.aws/whitecircle/halo:hopper-1.3.0",
+  "image_digest": "sha256:aaeab65bf047504335f83964f88e41575e0d7d4b7e3562392b68f297701425c5",
+  "method": "Unauthenticated local CPU run from clean clones with separate output directories and a shared scratch root. A desktop check of output identity only. Different memory limits and cache states make the launch times unsuitable for scoring.",
+  "reference": {
+    "base": "f954f04cc568610049f7ce008da531ad5d620661",
+    "candidate": "ba37890d59dfd2d88c303f975f455dc81e601748",
+    "matched_recordings": [
+      "base-1",
+      "base-2",
+      "base-3",
+      "head-1",
+      "head-2",
+      "head-3",
+      "warm-up-base",
+      "warm-up-head"
+    ]
+  },
+  "matched_fields": {
+    "input_rows": 100000,
+    "output_rows": 22159,
+    "workers": 16,
+    "cpus_pinned": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "digest_columns": [
+      "input_ids",
+      "seq_lengths"
+    ],
+    "content_sha256": "b0ebb908198d2f6adfd457dad5ddea531130a3932ddb2b9842c0b58758bcd2a1",
+    "tokenizer_sha256": "bca34862f49c6a63155300a313b0d3f901ad1c16d619d19c2677ba963449085d",
+    "sample_sha256": "6c28be092469c33d983d50786511908b4a77261e8dda3c677e8c2d04f1889bcf",
+    "batch_digests_sha256": "909344254774501d91573536a06a43a582ce095db1e918a077a9af6fe4166b25"
+  },
+  "local_runs": [
+    {
+      "checkout": "f954f04cc568610049f7ce008da531ad5d620661",
+      "side": "base",
+      "container_ram_gib": 11,
+      "status": "Docker OOM during baseline tokenization. No output compared."
+    },
+    {
+      "checkout": "edf917963cdf51206543d84b46dec24fc9c39bc1",
+      "side": "candidate",
+      "container_ram_gib": 11,
+      "status": "Matched all fields and reference kit hashes",
+      "seconds": 41.6,
+      "rows_per_second": 15229.972586049345
+    },
+    {
+      "checkout": "f954f04cc568610049f7ce008da531ad5d620661",
+      "side": "base",
+      "container_ram_gib": 13,
+      "status": "Matched all fields and reference kit hashes",
+      "seconds": 67.7,
+      "rows_per_second": 2043.5688887072383
+    }
+  ]
+}

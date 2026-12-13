@@ -34,7 +34,32 @@ partner_tracks: ["modal"]
 title: "Muse Glimmer 30B LoRA on one H100: 1.907× step throughput with chunked head loss and selective recomputation"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "Eleven changes to the one-GPU LoRA SFT of Muse Glimmer 30B, with the same batches and measured losses inside the reference kit’s tolerance. New in this submission: (1) the frozen head and the cross-entropy run in row chunks on an original Triton kernel that folds the softcap, the loss, the accuracy and the entropy and writes the logits' gradient in place, so no full-vocabulary plane exists and backward multiplies nothing (halo/kernels/head_cross_entropy.py, halo/trainers/sft.py, HALO_SFT_FUSED_HEAD_LOSS); (2) selective recompute: the config still sets gradient_checkpointing: true, and the recompute pass is partly reimplemented. Each LoRA layer's output is cached by the first pass and replayed in the recompute, and the last layers run unchecked, inside a budget the run measures on a fully checkpointed step and re-checks against each step's peak (halo/models/gradient_checkpointing.py, halo/models/lora_update.py, HALO_SELECTIVE_RECOMPUTE); (3) the MLP's silu(gate) * up on an original Triton kernel, one launch per direction (halo/kernels/gated_product.py, HALO_MUSE_GLIMMER_GATE_KERNEL). (4) under selective recompute the frozen layer stacks of the media towers, 3.4 GiB that a text row never multiplies, wait on the host while the run trains, and the plan spends the memory on replays and kept layers; the first media row brings them back for the rest of the run (halo/models/host_weights.py, HALO_HOST_MEDIA_TOWERS); (5) the loop clips and clears gradients over the trainable parameters, listed once, and enters train mode once, in place of three walks of the module tree per step (halo/trainers/sft.py, HALO_SFT_TRAINABLE_PARAMETER_LIST); (6) each adapted layer over a frozen base is one autograd node that draws the stock dropout mask and accumulates the frozen weight's product into the low-rank input gradient, where autograd summed two planes per layer (halo/models/lora_update.py, HALO_LORA_FUSED_INPUT_GRADIENT); (7) the rotary position embedding of the query and the key on an original Triton kernel, one launch per direction where upstream runs a negation, a concatenation, two strided products and a sum, with output and gradient equal to the eager ops bit for bit (halo/kernels/rotary_embedding.py, HALO_MUSE_GLIMMER_ROTARY_KERNEL). From the earlier version of this submission: (8) the decoder's sandwich norms and its query and key norm dispatched to Halo's existing grouped RMS-norm kernel, which Halo already shipped for Qwen3.8-Flash-Next and which this submission reuses and did not write (HALO_MUSE_GLIMMER_NORM_KERNELS); (9) the LoRA update accumulated inside the lora_B GEMM (HALO_LORA_FUSED_UPDATE); (10) AdamWBF16's multi-tensor step on Hopper and (11) its moments placed when it is built. The nine knobs default on and 0 restores the base's path; (10) and (11) have no knob and step the same bits as the base's optimizer. Peak memory differs from the base by design: lower at the largest batches (78.0 to 74.5 GiB allocated), higher at batch 1, where the plan spends measured free memory up to a 4% device margin. No config key and no dependency."
+description: >-
+  We increased single-GPU LoRA throughput on Muse Glimmer 30B by reducing peak memory on large batches and
+  using spare memory to avoid recomputation. The reference batches stayed identical and the measured losses
+  passed the kit checks.
+
+  Memory. Our fused head kernel processes rows in chunks and computes softcapped cross-entropy, accuracy,
+  entropy and the logits gradient together (HALO_SFT_FUSED_HEAD_LOSS). Frozen media layers stay on the host
+  until a media row needs them (HALO_HOST_MEDIA_TOWERS). AdamWBF16 reserves space for its moments when the
+  optimizer is built. Peak allocated memory fell from 78.0 to 74.5 GiB at the largest batches.
+
+  Recomputation. The planner measures a fully checkpointed step, reserves a 4% device margin and checks
+  subsequent peaks. It keeps selected LoRA outputs and, when space allows, entire layers
+  (HALO_SELECTIVE_RECOMPUTE). This raises memory use at batch one. See halo/models/gradient_checkpointing.py
+  and halo/models/lora_update.py.
+
+  Kernels. We wrote Triton kernels for the MLP gate product and rotary embedding (HALO_MUSE_GLIMMER_GATE_KERNEL
+  and HALO_MUSE_GLIMMER_ROTARY_KERNEL). We adapted Halo's existing Qwen grouped RMS normalization kernel to the
+  decoder, query and key norms (HALO_MUSE_GLIMMER_NORM_KERNELS). The first-step gradient differences are
+  documented below.
+
+  Training loop. We accumulate the LoRA update inside the output matrix product (HALO_LORA_FUSED_UPDATE) and
+  combine input gradients in one autograd node for eligible frozen layers (HALO_LORA_FUSED_INPUT_GRADIENT). The
+  trainer lists trainable parameters once for clipping and clearing gradients and enters train mode once
+  (HALO_SFT_TRAINABLE_PARAMETER_LIST). AdamWBF16 batches updates on Hopper. The nine switches default on and
+  accept 0 to restore the original paths. The two optimizer changes have no switch. Training requires no new
+  config keys or dependencies.
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -128,7 +153,7 @@ finetune:
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
   used: "Modal ran the final four reference sweeps on one H100 per job using the public Halo image. A shared Volume cached the model and data and held the code bundles. The final sweep used 65 launches including fit probes."          # which partner platforms you used, and for what
-  url: ""           # where to look at what you built, for example a demo
+  url: "https://github.com/austxu/halo/blob/work/competition/modal_glimmer.py"
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------

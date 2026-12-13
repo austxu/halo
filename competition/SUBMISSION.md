@@ -13,6 +13,8 @@ update this file in the same commit as the manifest, and state no number here th
 - Team lead: @austxu
 - Branch of the public fork that holds the final code: work
 
+[Public writeup](https://huggingface.co/spaces/austxu/halo-glimmer)
+
 ## What changed and why
 
 We compute loss in chunks, reserve optimizer memory before training and keep unused media layers on the

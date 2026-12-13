@@ -7,7 +7,7 @@
 # are. Section 7 also says which submission is judged.
 #
 # You submit by pushing your final code, with this file filled in, to your public fork before the cutoff,
-# Dec 10, 11:59 PM CET. Pull requests are not submissions, and nothing replies when you push. The judges
+# Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC). Pull requests are not submissions, and nothing replies when you push. The judges
 # rerun and measure your submission after the cutoff.
 #
 # Nothing checks this file before then. Keep to the fields below and to the type of each value: a key this
@@ -31,7 +31,7 @@ track: "opt-gemma"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Raw-text preparation for Gemma 4 in forked workers: 7.06x rows per second on the data-processing CPU row"
+title: "Gemma 4 raw-text preparation: 7.065× throughput on 16 CPUs with batched encoding and packing"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
 description: "The packed raw-text bake of scripts/before_training/prepare_dataset.py no longer maps and filters row by row. Forked workers encode runs of rows through the tokenizer's Rust batch encoder, or piecewise through its BPE model where no vocabulary token spans a cut (Gemma 4's tokenizer has no pre-tokenizer, so the stock path merges each document as one word), close and pack the rows as arrays, and write Arrow that the parent streams into the saved file (halo/data/pipeline/text_encoding.py, bpe_pieces.py, forked_tables.py, halo/data/preprocessed/tokenization.py). The tool parses tokenizer.json once per load and rests the cyclic collector over it (halo/data/preprocessed/tokenizer_loading.py). Output rows, ids and the saved data file are those of the base. The path is chosen by tokenizer type, not by model, so other tokenizers take it too. The branch also shortens a launch that prepares raw conversations (chat rows in forked workers, an Arrow empty-conversation filter, a Hub load on the dataset workers, ClearML left unimported); no reference row measures those. A second part is step time for a single-GPU attention LoRA of the same model: selective recompute, which runs the last layers of the forward without a checkpoint where the device has measured room, now also starts on a model whose expert layers enable gradient checkpointing themselves (halo/trainers/sft.py), and charges each kept layer what it held itself, as Gemma 4's global layers hold far more than its sliding ones measures a kept layer once per token count, not on every step, and detaches what a kept layer leaves in Gemma 4's shared key/value states when the step ends: those entries tied each step's graph to the checkpointed layers' closures in a cycle Python cannot collect, which leaked about 270 MiB a step at 8,192 tokens and took kept layers away as a run went on (halo/models/gradient_checkpointing.py). A training step's causal global attention (head width 512, which no flash kernel takes), and its sliding layers on a row within their window, run a new kernel at any length: the backward rebuilds each chunk of scores with one tensor-core GEMM and folds the softmax and its gradient in one Triton pass, where the mem-efficient SDPA backward costs several forwards, and from 4,096 positions the forward runs on GEMMs too (halo/kernels/causal_attention_backward.py, wired in halo/models/attention/sdpa_flex_sliding.py); it saves no score matrix, so more layers are kept. The text attention's rotary embedding runs the rotary kernel this team built for its opt-meta entry (halo/kernels/rotary_embedding.py, wired for Gemma 4 in halo/models/families/gemma4.py), one launch where the stock ops run eight, with the stock output bit for bit. With these come the single-process LoRA step levers this team built for its opt-meta entry (the trainable-parameter list, the LoRA linear forward, the bf16 AdamW step), which are shared with that entry and claimed there."
@@ -44,7 +44,8 @@ base_commit: "f954f04cc568610049f7ce008da531ad5d620661"
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
 # ------------------------------------------------------------------------------------------------------------
-# We run this from a clean checkout on the public Halo image, on a single node, and compare with what you
+# We run this from a clean checkout on the public Halo image of the release base_commit is on (1.3.0 before the
+# branch moved to 1.3.1, 1.3.1 after), on a single node, and compare with what you
 # report in section 3. Apart from retraining and evaluating a model, the whole rerun has 30 minutes. In that
 # time your command runs at least twice on the base commit and twice on yours, so keep it to a few minutes.
 # The same command runs on the base commit, so use only scripts and config keys that exist there: Halo refuses
@@ -148,7 +149,7 @@ final_review: false
 #   3. Upload the archive to a Hugging Face repository, public by your final submission, and list its
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
-trajectories: []
+trajectories: ["competition/trajectories/opt-gemma.tar.gz"]  # Selected, redacted coding sessions. See coverage.json in the archive.
 builds_on: ["Halo and its pinned dependencies (https://github.com/whitecircle/halo)", "Shared LoRA, rotary and frozen media-stack placement work from this team’s opt-meta entry", "Qwen2.5 and Ministral 3 tokenizers for supplemental equivalence checks"]       # anyone else's published work you reused. You only get credit for what you add on top.
 writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results

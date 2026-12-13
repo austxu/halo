@@ -7,13 +7,12 @@ from __future__ import annotations
 
 import functools
 
-import torch
 from torch import nn
 from transformers.models.gemma4 import modeling_gemma4
 
 from halo.env import env_flag
 from halo.kernels.rotary_embedding import rotary_embedding, runs_rotary_kernel, warm_rotary_embedding
-from halo.models.kernel_warmups import register_kernel_warmup
+from halo.models.kernel_warmups import register_kernel_warmup, warm_projection_kernels
 from halo.models.upstream.upstream_guard import verify_upstream_parameters
 
 _PATCHED_ATTR = "_halo_rotary_kernel"
@@ -39,17 +38,9 @@ def _build_rotary(original):
 
 
 def warm_rotary_kernels(model: nn.Module) -> None:
-    """Compile the rotary kernels for each dtype a CUDA attention of ``model`` hands them: its projections' own and,
-    under autocast, bf16 or fp16. Rank-local, no collective; a no-op with the knob off."""
-    if not uses_rotary_kernel() or not torch.cuda.is_available():
-        return
-    layouts = set()
-    for module in model.modules():
-        if isinstance(module, modeling_gemma4.Gemma4TextAttention):
-            weight = module.q_proj.weight
-            layouts |= {(weight.device, weight.dtype), (weight.device, torch.bfloat16), (weight.device, torch.float16)}
-    for device, dtype in sorted(layouts, key=str):
-        warm_rotary_embedding(device, dtype)
+    if uses_rotary_kernel():
+        weights = (m.q_proj.weight for m in model.modules() if isinstance(m, modeling_gemma4.Gemma4TextAttention))
+        warm_projection_kernels(weights, warm_rotary_embedding)
 
 
 def apply_gemma4_patches() -> None:

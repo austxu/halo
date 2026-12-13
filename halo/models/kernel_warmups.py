@@ -1,7 +1,7 @@
 """The load-time kernel warm-ups a family's patches register, run once by the post-load finalization so no kernel
 compiles mid-run."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 import torch
 from torch import nn
@@ -9,6 +9,17 @@ from torch import nn
 KernelWarmup = Callable[[nn.Module], None]
 
 _warmups: list[KernelWarmup] = []
+
+
+def warm_projection_kernels(
+    weights: Iterable[torch.Tensor], warm: Callable[[torch.device, torch.dtype], None]
+) -> None:
+    """Warm each CUDA device once per projection dtype, including bf16 and fp16 autocast."""
+    if not torch.cuda.is_available():
+        return
+    layouts = {(w.device, dtype) for w in weights if w.is_cuda for dtype in (w.dtype, torch.bfloat16, torch.float16)}
+    for device, dtype in sorted(layouts, key=str):
+        warm(device, dtype)
 
 
 def register_kernel_warmup(warmup: KernelWarmup) -> None:

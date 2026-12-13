@@ -14,7 +14,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from halo.env import env_flag
 from halo.hardware import is_blackwell_gpu
-from halo.kernels.causal_attention_backward import causal_attention, runs_gemm_backward
+from halo.kernels.causal_attention_backward import causal_attention, runs_gemm_backward, warm_causal_attention
 from halo.kernels.fp32_matmul import bmm_fp32, to_autocast_dtype
 from halo.log import warn_once
 from halo.models.attention.gpt_oss_sinks import uses_gpt_oss_sinks
@@ -569,13 +569,15 @@ def warm_flex_sliding_kernels(
     if effective_attn_implementation(model.config) != SDPA_FLEX_SLIDING:
         return
     if device is None:
+        if not torch.cuda.is_available():
+            return
         device = torch.device(f"cuda:{torch.cuda.current_device()}")
-    if uses_gemm_attention_backward() and dtype in (torch.bfloat16, torch.float16):
+    if device.type == "cuda" and uses_gemm_attention_backward() and dtype in (torch.bfloat16, torch.float16):
         for call in sorted(attention_calls(model), key=str):
             if call.head_dim == call.v_head_dim and (call.window is None) == (call.head_dim > FLASH_MAX_HEAD_DIM):
                 q = torch.zeros(1, call.heads, 16, call.head_dim, device=device, dtype=dtype, requires_grad=True)
                 kv = torch.zeros(1, call.kv_heads, 16, call.head_dim, device=device, dtype=dtype, requires_grad=True)
-                causal_attention(q, kv, kv, call.scaling or call.head_dim**-0.5).sum().backward()
+                warm_causal_attention(q, kv, call.scaling or call.head_dim**-0.5)
     calls = flex_attention_calls(model)
     if not calls:  # no graph for a later mode to miss
         return

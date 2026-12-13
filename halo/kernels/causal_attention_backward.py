@@ -197,6 +197,14 @@ def runs_gemm_backward(query: torch.Tensor, key: torch.Tensor, value: torch.Tens
     )
 
 
+def warm_causal_attention(query: torch.Tensor, kv: torch.Tensor, scale: float) -> None:
+    """Warm both forwards and the shared backward on a short row without allocating a long attention matrix."""
+    causal_attention(query, kv, kv, scale).sum().backward()
+    # Short rows dispatch to SDPA, so explicitly launch the long-row softmax on the same small inputs.
+    with torch.no_grad():
+        _gemm_forward(query, kv, kv, scale)
+
+
 def causal_attention(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, scale: float) -> torch.Tensor:
     """``[B, H, S, D]`` causal attention of ``query`` over ``[B, H_kv, S, D]`` keys and values, the output of
     ``scaled_dot_product_attention(..., is_causal=True)`` on the KV heads repeated per query group (that call itself

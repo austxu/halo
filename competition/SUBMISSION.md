@@ -52,7 +52,8 @@ fused head loss, LoRA forward pass, rotary kernel, trainable-parameter list, Ada
 
 The LoRA trials do not measure full-weight EP2 or EP8 training. The revision used more GPU memory at
 batch one. The [manifest](submission.yaml) lists compatibility guards added after timing. We also removed
-the Glimmer-only model patch and gate kernel, neither of which ran on Gemma.
+the Glimmer-only model patch and gate kernel, neither of which ran on Gemma. The long-context softmax
+kernel now warms at load. We have not timed this startup change on GPU.
 
 ## Acknowledgment
 
